@@ -646,8 +646,10 @@ window.__ModuleLoader__.load({
         let top = 12
         let right = 24
         if (scope) {
-          const rect = scope.getBoundingClientRect()
-          right = Math.max(12, Math.round(window.innerWidth - rect.right + 8))
+          // Sit just left of the turn rail so the bar never covers its marks.
+          const rail = this.rail || this.findRail(scope)
+          const anchor = rail ? rail.getBoundingClientRect().left : scope.getBoundingClientRect().right
+          right = Math.max(12, Math.round(window.innerWidth - anchor + 10))
         }
         const clear = this.dragRegionBottom(right)
         top = clamp(Math.round((clear > 0 ? clear : (scope ? scope.getBoundingClientRect().top : 12)) + 8), 8, window.innerHeight - 56)
