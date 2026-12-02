@@ -641,6 +641,44 @@ window.__ModuleLoader__.load({
         return this.bandFor(this.scrollport()).bottom
       }
 
+      /**
+       * Non-scrollable `overflow: hidden/clip` boxes enclosing `element`, up to
+       * the scrollport. Text inside a collapsed (max-height) block is still laid
+       * out, so `checkVisibility` says yes while the match is clipped and
+       * unreachable; such matches used to inflate the counter. Results are
+       * cached per element so a scan pays for each ancestor once, not per match.
+       */
+      clipsFor(element, port, cache) {
+        let cursor = element
+        const chain = []
+        while (cursor && cursor !== port && !cache.has(cursor)) {
+          chain.push(cursor)
+          cursor = cursor.parentElement
+        }
+        let boxes = cursor && cache.has(cursor) ? cache.get(cursor) : []
+        for (let index = chain.length - 1; index >= 0; index -= 1) {
+          const node = chain[index]
+          const style = window.getComputedStyle(node)
+          const clipX = /(hidden|clip)/.test(style.overflowX)
+          const clipY = /(hidden|clip)/.test(style.overflowY)
+          let next = boxes
+          // `overflow: hidden/clip` cannot be scrolled by the reader, so it is
+          // always a clipping box: that is exactly the collapsed-block case.
+          if (clipX || clipY) next = boxes.concat([{ rect: node.getBoundingClientRect(), x: clipX, y: clipY }])
+          cache.set(node, next)
+          boxes = next
+        }
+        return boxes
+      }
+
+      clippedOut(rect, boxes) {
+        for (const box of boxes) {
+          if (box.y && (rect.bottom < box.rect.top + 1 || rect.top > box.rect.bottom - 1)) return true
+          if (box.x && (rect.right < box.rect.left + 1 || rect.left > box.rect.right - 1)) return true
+        }
+        return false
+      }
+
       isVisible(element) {
         if (typeof element.checkVisibility === 'function') {
           try {
@@ -732,9 +770,17 @@ window.__ModuleLoader__.load({
           return
         }
         this.lastScanAt = window.performance.now()
+        this.clipCache = new Map()
         const lowerNeedle = needle.toLowerCase()
         const ranges = []
         let total = 0
+        const port = this.scrollport()
+        const portRect = port.getBoundingClientRect()
+        const contentLeft = portRect.left - port.scrollLeft
+        const contentTop = portRect.top - port.scrollTop
+        const contentRight = contentLeft + port.scrollWidth
+        const contentBottom = contentTop + port.scrollHeight
+        const insideContent = (rect) => rect.right > contentLeft - 1 && rect.left < contentRight + 1 && rect.bottom > contentTop - 1 && rect.top < contentBottom + 1
         const rows = scope.querySelectorAll('[data-chat-flow-kind]')
         for (const row of rows) {
           const haystack = row.textContent
@@ -755,38 +801,33 @@ window.__ModuleLoader__.load({
               return NodeFilter.FILTER_ACCEPT
             },
           })
+          const rowRanges = []
           let node = walker.nextNode()
           while (node) {
             const text = node.nodeValue
             const lower = text.toLowerCase()
-            if (lower.indexOf(lowerNeedle) === -1) {
-              node = walker.nextNode()
-              continue
-            }
-            // Collapsed process blocks, folded tool output and display:none
-            // panels keep their text in the DOM. Counting those produced a
-            // "3/76" where 73 hits had nowhere to scroll to, so a match only
-            // counts when its text is actually laid out. Measured per matched
-            // node only — checking every node was the layout thrash we removed.
-            const parent = node.parentElement
-            if (parent && !this.isVisible(parent)) {
-              node = walker.nextNode()
-              continue
-            }
             let from = 0
             for (;;) {
               const at = lower.indexOf(lowerNeedle, from)
               if (at === -1) break
-              total += 1
-              if (ranges.length < MAX_MATCHES) {
-                const range = document.createRange()
-                range.setStart(node, at)
-                range.setEnd(node, at + needle.length)
-                ranges.push(range)
-              }
+              const range = document.createRange()
+              range.setStart(node, at)
+              range.setEnd(node, at + needle.length)
+              rowRanges.push(range)
               from = at + Math.max(1, needle.length)
             }
             node = walker.nextNode()
+          }
+          if (!rowRanges.length) continue
+          for (const range of rowRanges) {
+            const parent = range.startContainer.parentElement
+            if (!parent || !this.isVisible(parent)) continue
+            const rect = range.getBoundingClientRect()
+            if (!rect || (!rect.width && !rect.height)) continue
+            if (!insideContent(rect)) continue
+            if (this.clippedOut(rect, this.clipsFor(parent, port, this.clipCache))) continue
+            total += 1
+            if (ranges.length < MAX_MATCHES) ranges.push(range)
           }
         }
         this.ranges = ranges
@@ -814,6 +855,7 @@ window.__ModuleLoader__.load({
             css.highlights.delete('cp-find-all')
             css.highlights.delete('cp-find-active')
             this.highlightedPool = null
+        this.clipCache = new Map()
             return
           }
           if (rebuildAll || this.highlightedPool !== this.ranges) {
