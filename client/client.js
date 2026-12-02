@@ -446,6 +446,13 @@ window.__ModuleLoader__.load({
         for (const type of ['wheel', 'pointerdown', 'touchstart']) {
           window.addEventListener(type, this.onGesture, { capture: true, passive: true })
         }
+        // Keyboard scrolling also means the reader owns the viewport; typing in
+        // the find bar (Enter, Escape) must not count.
+        this.onScrollKey = (event) => {
+          if (!/^(PageUp|PageDown|ArrowUp|ArrowDown|Home|End| )$/.test(event.key)) return
+          this.gestureAt = window.performance.now()
+        }
+        window.addEventListener('keydown', this.onScrollKey, true)
 
         this.observer = new MutationObserver(() => this.scheduleSync())
         // Attribute changes matter too: expanding a folded process block only
@@ -472,6 +479,7 @@ window.__ModuleLoader__.load({
             window.removeEventListener(type, this.onGesture, true)
           }
         }
+        if (this.onScrollKey) window.removeEventListener('keydown', this.onScrollKey, true)
         if (this.scrollRaf) window.cancelAnimationFrame(this.scrollRaf)
         if (this.observer) this.observer.disconnect()
         clearTimeout(this.scanTimer)
@@ -1055,17 +1063,37 @@ window.__ModuleLoader__.load({
        */
       watchArrival(port, anchor, token) {
         if (this.disposed) return
-        const deadline = window.performance.now() + 1400
         const isRoot = port === (document.scrollingElement || document.documentElement)
+        // Paging can finish seconds later (network + layout), replace the rows
+        // holding the match, and then restore the anchor captured before the
+        // jump. Watch long enough to survive that, but never against the reader.
+        const deadline = window.performance.now() + 8000
+        let lastRescan = 0
+        const nodeOf = (target) => (target instanceof Range ? target.startContainer : target)
         const tick = () => {
           if (this.disposed || token !== this.scrollToken) return
           const now = window.performance.now()
           if (now > deadline) return
+          if (!this.finder.get().open) return
           if (this.gestureAt && now - this.gestureAt < 900) return
-          const node = anchor instanceof Range ? anchor.startContainer : anchor
-          if (!node || !node.isConnected) return
-          const rect = anchor.getBoundingClientRect()
-          if (!rect || (!rect.width && !rect.height)) return
+          let target = anchor
+          const node = nodeOf(target)
+          if (!node || !node.isConnected) {
+            if (now - lastRescan > 400) {
+              lastRescan = now
+              this.rescanKeepingActive()
+            }
+            target = this.ranges[this.finder.get().active]
+            if (!target || !nodeOf(target) || !nodeOf(target).isConnected) {
+              window.setTimeout(tick, 200)
+              return
+            }
+          }
+          const rect = target.getBoundingClientRect()
+          if (!rect || (!rect.width && !rect.height)) {
+            window.setTimeout(tick, 200)
+            return
+          }
           const band = this.bandFor(port)
           let want = 0
           if (rect.top < band.top) want = rect.top - band.top
@@ -1075,7 +1103,7 @@ window.__ModuleLoader__.load({
             if (isRoot) window.scrollTo(0, before + want)
             else port.scrollTop = before + want
           }
-          window.setTimeout(tick, 180)
+          window.setTimeout(tick, 200)
         }
         window.setTimeout(tick, 240)
       }
