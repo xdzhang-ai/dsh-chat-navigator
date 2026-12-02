@@ -49,7 +49,8 @@ window.__ModuleLoader__.load({
     const CSS = `
       .cp-finder {
         position: fixed;
-        z-index: 5;
+        -webkit-app-region: no-drag;
+        z-index: 60;
         box-sizing: border-box;
         display: flex;
         align-items: center;
@@ -130,7 +131,8 @@ window.__ModuleLoader__.load({
       }
       .cp-panel {
         position: fixed;
-        z-index: 4;
+        -webkit-app-region: no-drag;
+        z-index: 55;
         box-sizing: border-box;
         display: flex;
         flex-direction: column;
@@ -623,15 +625,32 @@ window.__ModuleLoader__.load({
         this.scrollToActive(active)
       }
 
+      /**
+       * Darwin keeps the conversation header as a window drag region; mouse
+       * events over it never reach the DOM, so the bar must sit below it.
+       */
+      dragRegionBottom(right) {
+        const edge = window.innerWidth - right
+        let bottom = 0
+        document.querySelectorAll('[data-window-drag]').forEach((node) => {
+          const rect = node.getBoundingClientRect()
+          if (!rect.height || rect.top > 260) return
+          if (rect.right < window.innerWidth * 0.45 || rect.left > edge + 40) return
+          bottom = Math.max(bottom, rect.bottom)
+        })
+        return bottom
+      }
+
       repositionFinder() {
         const scope = this.getScope()
-        let top = 64
+        let top = 12
         let right = 24
         if (scope) {
           const rect = scope.getBoundingClientRect()
-          top = clamp(Math.round(rect.top + 8), 8, window.innerHeight - 56)
           right = Math.max(12, Math.round(window.innerWidth - rect.right + 8))
         }
+        const clear = this.dragRegionBottom(right)
+        top = clamp(Math.round((clear > 0 ? clear : (scope ? scope.getBoundingClientRect().top : 12)) + 8), 8, window.innerHeight - 56)
         this.finder.set({ ...this.finder.get(), top, right })
       }
 
@@ -797,22 +816,32 @@ window.__ModuleLoader__.load({
        * scroll anchoring move the target while the animation runs, and the
        * host may pin the transcript back to the tail.
        */
-      animateScroll(port, deltaOf, limit = 700) {
+      animateScroll(port, deltaOf, limit = 1600) {
         return new Promise((resolve) => {
           const startedAt = window.performance.now()
+          let lastAt = startedAt
+          // Time-based ease so the pace does not depend on the frame rate:
+          // a jump settles in roughly 400–600ms, which reads as a glide
+          // instead of a snap.
+          const tau = 130
           const step = (now) => {
             if (this.disposed) {
               resolve(false)
               return
             }
             const delta = deltaOf()
-            const done = Math.abs(delta) < 1.5
-            if (done || now - startedAt > limit) {
-              if (!done && Math.abs(delta) < 400) port.scrollTop += delta
-              resolve(done || Math.abs(delta) < 400)
+            const dt = Math.max(1, now - lastAt)
+            lastAt = now
+            if (Math.abs(delta) < 1.5) {
+              resolve(true)
               return
             }
-            port.scrollTop += Math.sign(delta) * Math.max(1, Math.abs(delta) * 0.3)
+            if (now - startedAt > limit) {
+              if (Math.abs(delta) < 60) port.scrollTop += delta
+              resolve(Math.abs(delta) < 60)
+              return
+            }
+            port.scrollTop += delta * (1 - Math.exp(-dt / tau))
             window.requestAnimationFrame(step)
           }
           window.requestAnimationFrame(step)
@@ -824,7 +853,7 @@ window.__ModuleLoader__.load({
        * ancestor really scrolls it. Falls through candidates when one of them
        * cannot move.
        */
-      ensureVisible(target, fallback) {
+      ensureVisible(target, fallback, align = 'band') {
         const node = target instanceof Range ? target.startContainer : target
         const candidates = this.scrollCandidates(node)
         const seek = (index) => {
@@ -842,6 +871,7 @@ window.__ModuleLoader__.load({
             const band = this.bandFor(port)
             const top = band.top
             const bottom = band.bottom
+            if (align === 'top') return rect.top - (band.top + 8)
             if (rect.top < top) return rect.top - top
             if (rect.bottom > bottom) return rect.bottom - bottom
             return 0
@@ -1102,7 +1132,7 @@ window.__ModuleLoader__.load({
         if (element && element.isConnected) {
           // A loaded turn is right here: scroll it ourselves so the jump keeps
           // the find bar's easing instead of the host's instant landing.
-          this.ensureVisible(element)
+          this.ensureVisible(element, null, 'top')
           return
         }
         // A turn only known from the session outline: the host owns paging it
