@@ -1,0 +1,1109 @@
+/**
+ * dsh-chat-polish — Client half.
+ *
+ * Two conversation-surface refinements for DeepSeek Harness:
+ *
+ *  1. An in-conversation find bar (Cmd/Ctrl+F) that searches the already
+ *     rendered transcript, shows `current/total`, highlights the active hit
+ *     strongly and every other hit weakly, and cycles with Enter / Shift+Enter.
+ *
+ *  2. A hover panel on the transcript's turn rail: moving the pointer onto the
+ *     rail slides out the list of user questions for every turn (wheel-scroll),
+ *     clicking a row jumps to that turn.
+ *
+ * Everything is plain DOM + one React overlay entry; no Harness client package
+ * is imported and no Host code is required.
+ */
+window.__ModuleLoader__.load({
+  id: '@local/dsh-chat-polish',
+  factory(require) {
+    const React = require('react')
+    const { useEffect, useRef, useSyncExternalStore } = React
+    const h = React.createElement
+
+    const NS = 'dsh-chat-polish'
+    const MAX_MATCHES = 2000
+
+    const EN = {
+      'finder.label': 'Search conversation',
+      'finder.placeholder': 'Search conversation',
+      'finder.next': 'Next match',
+      'finder.prev': 'Previous match',
+      'finder.close': 'Close search',
+      'panel.label': 'Conversation turns',
+      'panel.empty': 'No messages yet',
+    }
+
+    const ZH = {
+      'finder.label': '搜索对话',
+      'finder.placeholder': '搜索对话内容',
+      'finder.next': '下一个',
+      'finder.prev': '上一个',
+      'finder.close': '关闭搜索',
+      'panel.label': '历史轮次',
+      'panel.empty': '暂无消息',
+    }
+
+    const CSS = `
+      .cp-finder {
+        position: fixed;
+        z-index: 5;
+        box-sizing: border-box;
+        display: flex;
+        align-items: center;
+        gap: 2px;
+        height: 40px;
+        padding: 0 4px 0 12px;
+        border-radius: 10px;
+        background: var(--dsw-alias-button-floating-fill);
+        border: 1px solid var(--dsw-alias-border-l2);
+        box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
+        color: var(--dsw-alias-label-primary);
+        pointer-events: auto;
+        animation: cp-finder-in 0.14s ease-out both;
+      }
+      @keyframes cp-finder-in {
+        from { opacity: 0; transform: translateY(-4px) scale(0.98); }
+        to { opacity: 1; transform: none; }
+      }
+      .cp-finder-input {
+        width: 208px;
+        border: 0;
+        outline: 0;
+        background: transparent;
+        color: inherit;
+        font: inherit;
+        font-size: 13px;
+        line-height: 20px;
+        padding: 0 6px 0 0;
+      }
+      .cp-finder-input::placeholder {
+        color: var(--dsw-alias-label-secondary);
+      }
+      .cp-finder-count {
+        min-width: 46px;
+        padding-right: 4px;
+        text-align: right;
+        font-size: 12px;
+        font-variant-numeric: tabular-nums;
+        color: var(--dsw-alias-label-secondary);
+      }
+      .cp-finder-count.is-empty {
+        color: var(--dsw-alias-state-error-primary);
+      }
+      .cp-finder-divider {
+        width: 1px;
+        height: 18px;
+        margin: 0 2px;
+        background: var(--dsw-alias-border-l2);
+      }
+      .cp-icon-btn {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 28px;
+        height: 28px;
+        padding: 0;
+        border: 0;
+        border-radius: 7px;
+        background: transparent;
+        color: var(--dsw-alias-label-secondary);
+        cursor: pointer;
+      }
+      .cp-icon-btn:hover {
+        background: var(--dsw-alias-interactive-bg-hover);
+        color: var(--dsw-alias-label-primary);
+      }
+      .cp-icon-btn:active {
+        transform: scale(0.95);
+      }
+      .cp-icon-btn:focus-visible,
+      .cp-panel-row:focus-visible {
+        outline: 2px solid var(--dsw-alias-border-l2);
+        outline-offset: 1px;
+      }
+      .cp-icon-btn[disabled] {
+        opacity: 0.35;
+        cursor: default;
+      }
+      .cp-panel {
+        position: fixed;
+        z-index: 4;
+        box-sizing: border-box;
+        display: flex;
+        flex-direction: column;
+        width: 340px;
+        padding: 6px 0;
+        border-radius: 12px;
+        background: var(--dsw-alias-button-floating-fill);
+        border: 1px solid var(--dsw-alias-border-l2);
+        box-shadow: 0 16px 44px rgba(0, 0, 0, 0.3);
+        pointer-events: auto;
+        overflow: hidden;
+        opacity: 0;
+        visibility: hidden;
+        transform: translateX(8px) scale(0.98);
+        transform-origin: 100% 50%;
+        transition:
+          opacity 0.16s ease,
+          transform 0.18s cubic-bezier(0.22, 0.61, 0.36, 1),
+          visibility 0s linear 0.16s;
+      }
+      .cp-panel::after {
+        content: '';
+        position: absolute;
+        top: 0;
+        bottom: 0;
+        right: -12px;
+        width: 12px;
+      }
+      .cp-panel[data-open='true'] {
+        opacity: 1;
+        visibility: visible;
+        transform: none;
+        transition:
+          opacity 0.16s ease,
+          transform 0.18s cubic-bezier(0.22, 0.61, 0.36, 1),
+          visibility 0s linear 0s;
+      }
+      .cp-panel-scroll {
+        display: flex;
+        flex: 1 1 auto;
+        flex-direction: column;
+        min-height: 0;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        scrollbar-width: thin;
+        scrollbar-color: var(--dsw-alias-border-l2) transparent;
+      }
+      .cp-panel-scroll::-webkit-scrollbar {
+        width: 6px;
+      }
+      .cp-panel-scroll::-webkit-scrollbar-thumb {
+        background: var(--dsw-alias-border-l2);
+        border-radius: 3px;
+      }
+      .cp-panel-row {
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 10px;
+        flex: none;
+        width: 100%;
+        padding: 6px 14px 6px 16px;
+        border: 0;
+        border-radius: 8px;
+        background: transparent;
+        color: var(--dsw-alias-label-secondary);
+        font: inherit;
+        font-size: 13px;
+        line-height: 20px;
+        text-align: right;
+        cursor: pointer;
+      }
+      .cp-panel-row:hover {
+        background: var(--dsw-alias-interactive-bg-hover);
+        color: var(--dsw-alias-label-primary);
+      }
+      .cp-panel-row.is-active {
+        color: var(--dsw-alias-label-primary);
+        font-weight: 500;
+      }
+      .cp-panel-text {
+        flex: 1 1 auto;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .cp-panel-dash {
+        display: flex;
+        flex: none;
+        align-items: center;
+        justify-content: flex-end;
+        width: 26px;
+        height: 12px;
+        opacity: 0.55;
+        transition: opacity 0.16s ease;
+      }
+      .cp-panel-dash::after {
+        content: '';
+        display: block;
+        width: 10px;
+        height: 2px;
+        border-radius: 2px;
+        background: currentColor;
+        transform-origin: right center;
+        transition: transform 0.16s ease;
+      }
+      .cp-panel-row:hover .cp-panel-dash {
+        opacity: 0.75;
+      }
+      .cp-panel-row.is-active .cp-panel-dash {
+        opacity: 1;
+      }
+      .cp-panel-row:hover .cp-panel-dash::after {
+        transform: scaleX(1.6);
+      }
+      .cp-panel-row.is-active .cp-panel-dash::after {
+        transform: scaleX(2.6);
+      }
+      .cp-panel-empty {
+        padding: 10px 14px;
+        font-size: 12px;
+        text-align: right;
+        color: var(--dsw-alias-label-secondary);
+      }
+      [data-cp-rail][data-cp-open='true'] [role='tooltip'] {
+        display: none !important;
+      }
+      ::highlight(cp-find-all) {
+        background-color: rgba(255, 196, 0, 0.26);
+        color: inherit;
+      }
+      ::highlight(cp-find-active) {
+        background-color: rgba(255, 196, 0, 0.92);
+        color: #16161a;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .cp-finder,
+        .cp-panel {
+          animation: none !important;
+          transition-duration: 0.001s !important;
+        }
+        .cp-panel-dash::after {
+          transition: none !important;
+        }
+      }
+    `
+
+    /* ------------------------------------------------------------------ */
+    /* tiny state store                                                    */
+    /* ------------------------------------------------------------------ */
+
+    function createStore(initial) {
+      let value = initial
+      const listeners = new Set()
+      return {
+        get() {
+          return value
+        },
+        set(next) {
+          if (Object.is(next, value)) return
+          value = next
+          for (const listener of [...listeners]) listener()
+        },
+        subscribe(listener) {
+          listeners.add(listener)
+          return () => {
+            listeners.delete(listener)
+          }
+        },
+      }
+    }
+
+    function clamp(value, lo, hi) {
+      return Math.max(lo, Math.min(hi, value))
+    }
+
+    function wrapIndex(index, length) {
+      if (!length) return 0
+      return ((index % length) + length) % length
+    }
+
+    function isApplePlatform() {
+      const nav = window.navigator
+      const platform = (nav.userAgentData && nav.userAgentData.platform) || nav.platform || ''
+      return /mac|iphone|ipad/i.test(platform) || /mac os x/i.test(nav.userAgent || '')
+    }
+
+    function isInside(target, element) {
+      return !!target && !!element && element.contains(target)
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* controller: owns DOM discovery, highlighting, panel binding         */
+    /* ------------------------------------------------------------------ */
+
+    class ChatPolishController {
+      constructor({ t }) {
+        this.t = t
+        this.finder = createStore({
+          open: false,
+          query: '',
+          active: 0,
+          total: 0,
+          capped: false,
+          nonce: 0,
+          top: 64,
+          right: 24,
+        })
+        this.panel = createStore({
+          open: false,
+          rows: [],
+          activeTurn: null,
+          top: 80,
+          right: 24,
+          maxHeight: 380,
+        })
+        this.ranges = []
+        this.scope = null
+        this.turnEls = new Map()
+        this.rail = null
+        this.hoverSources = new Set()
+        this.scrollRaf = 0
+        this.railHandlers = null
+        this.listEl = null
+        this.scanTimer = 0
+        this.closeTimer = 0
+        this.syncTimer = 0
+        this.savedFocus = null
+        this.disposed = false
+      }
+
+      /* -------------------------------------------------------------- */
+      /* lifecycle                                                       */
+      /* -------------------------------------------------------------- */
+
+      start() {
+        this.onKeyDown = (event) => {
+          if (event.isComposing || event.keyCode === 229) return
+          const mod = isApplePlatform() ? event.metaKey : event.ctrlKey
+          const key = (event.key || '').toLowerCase()
+          if (mod && key === 'f' && !event.altKey) {
+            event.preventDefault()
+            event.stopPropagation()
+            this.openFinder()
+            return
+          }
+          if (event.key === 'Escape' && this.finder.get().open) {
+            event.preventDefault()
+            event.stopPropagation()
+            this.closeFinder()
+          }
+        }
+        document.addEventListener('keydown', this.onKeyDown, true)
+
+        this.onResize = () => {
+          if (this.finder.get().open) this.repositionFinder()
+          if (this.panel.get().open) this.refreshPanel()
+        }
+        window.addEventListener('resize', this.onResize)
+
+        this.onScroll = () => {
+          if (!this.panel.get().open || this.scrollRaf) return
+          this.scrollRaf = window.requestAnimationFrame(() => {
+            this.scrollRaf = 0
+            if (this.disposed || !this.panel.get().open) return
+            if (this.isHovering()) {
+              this.panel.set({ ...this.panel.get(), ...this.panelGeometry() })
+              return
+            }
+            this.refreshPanel()
+          })
+        }
+        window.addEventListener('scroll', this.onScroll, { capture: true, passive: true })
+
+        this.observer = new MutationObserver(() => this.scheduleSync())
+        this.observer.observe(document.body, { childList: true, subtree: true })
+
+        this.attachRail()
+        this.syncTimer = window.setTimeout(() => this.sync(), 300)
+      }
+
+      dispose() {
+        if (this.disposed) return
+        this.disposed = true
+        document.removeEventListener('keydown', this.onKeyDown, true)
+        window.removeEventListener('resize', this.onResize)
+        window.removeEventListener('scroll', this.onScroll, true)
+        if (this.scrollRaf) window.cancelAnimationFrame(this.scrollRaf)
+        if (this.observer) this.observer.disconnect()
+        clearTimeout(this.scanTimer)
+        clearTimeout(this.closeTimer)
+        clearTimeout(this.syncTimer)
+        this.detachRail()
+        this.clearHighlights()
+      }
+
+      /* -------------------------------------------------------------- */
+      /* transcript discovery                                            */
+      /* -------------------------------------------------------------- */
+
+      getScope() {
+        if (this.scope && this.scope.isConnected) return this.scope
+        this.scope = document.querySelector('[data-chat-flow]')
+        return this.scope
+      }
+
+      findRail(scope) {
+        if (!scope) return null
+        const rect = scope.getBoundingClientRect()
+        let best = null
+        let bestOverlap = 0
+        for (const nav of document.querySelectorAll('nav')) {
+          if (!nav.querySelector('button[data-index]')) continue
+          const box = nav.getBoundingClientRect()
+          if (box.width <= 0 || box.height <= 0) continue
+          const overlap = Math.min(box.bottom, rect.bottom) - Math.max(box.top, rect.top)
+          if (overlap <= 0) continue
+          const onRight = box.left >= rect.left
+          if (!onRight) continue
+          if (overlap > bestOverlap) {
+            best = nav
+            bestOverlap = overlap
+          }
+        }
+        return best
+      }
+
+      scheduleSync() {
+        clearTimeout(this.syncTimer)
+        this.syncTimer = window.setTimeout(() => this.sync(), 220)
+      }
+
+      sync() {
+        if (this.disposed) return
+        this.attachRail()
+        const finder = this.finder.get()
+        if (finder.open) this.scan(finder.query, false)
+        if (this.panel.get().open) this.refreshPanel()
+      }
+
+      /* -------------------------------------------------------------- */
+      /* find bar                                                        */
+      /* -------------------------------------------------------------- */
+
+      openFinder() {
+        const current = this.finder.get()
+        if (current.open) {
+          this.finder.set({ ...current, nonce: current.nonce + 1 })
+          return
+        }
+        this.savedFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
+        let initial = current.query
+        const selection = window.getSelection()
+        const picked = selection && !selection.isCollapsed ? String(selection).replace(/\s+/g, ' ').trim() : ''
+        if (picked.length > 0 && picked.length <= 96) initial = picked
+        this.finder.set({
+          ...current,
+          open: true,
+          query: initial,
+          active: 0,
+          total: 0,
+          capped: false,
+          nonce: current.nonce + 1,
+        })
+        this.repositionFinder()
+        this.scan(initial, true)
+      }
+
+      closeFinder() {
+        this.clearHighlights()
+        this.ranges = []
+        this.finder.set({
+          ...this.finder.get(),
+          open: false,
+          active: 0,
+          total: 0,
+          capped: false,
+        })
+        const focus = this.savedFocus
+        this.savedFocus = null
+        if (focus && focus.isConnected) {
+          try {
+            focus.focus({ preventScroll: true })
+          } catch {
+            /* ignore */
+          }
+        }
+      }
+
+      setQuery(query) {
+        this.finder.set({ ...this.finder.get(), query, active: 0 })
+        clearTimeout(this.scanTimer)
+        this.scanTimer = window.setTimeout(() => this.scan(query, true), 90)
+      }
+
+      scrollport() {
+        const scope = this.getScope()
+        const port = scope ? scope.closest('[data-conversation-scroll]') : null
+        return port || document.scrollingElement || document.documentElement
+      }
+
+      safeTop() {
+        const port = this.scrollport()
+        const base = port === document.scrollingElement ? 0 : port.getBoundingClientRect().top
+        return base + (this.finder.get().open ? 56 : 16)
+      }
+
+      safeBottom() {
+        const port = this.scrollport()
+        return port === document.scrollingElement ? window.innerHeight - 12 : port.getBoundingClientRect().bottom - 16
+      }
+
+      pickInitialIndex(ranges) {
+        const top = this.safeTop()
+        for (let index = 0; index < ranges.length; index += 1) {
+          if (ranges[index].getBoundingClientRect().bottom > top + 1) return index
+        }
+        return 0
+      }
+
+      next(step) {
+        const finder = this.finder.get()
+        const length = this.ranges.length
+        if (!length) return
+        const active = wrapIndex(finder.active + step, length)
+        this.finder.set({ ...finder, active })
+        this.applyHighlights(active)
+        this.scrollToActive(active)
+      }
+
+      repositionFinder() {
+        const scope = this.getScope()
+        let top = 64
+        let right = 24
+        if (scope) {
+          const rect = scope.getBoundingClientRect()
+          top = clamp(Math.round(rect.top + 8), 8, window.innerHeight - 56)
+          right = Math.max(12, Math.round(window.innerWidth - rect.right + 8))
+        }
+        this.finder.set({ ...this.finder.get(), top, right })
+      }
+
+      scan(query, preferVisible) {
+        const scope = this.getScope()
+        const needle = String(query || '')
+        if (!scope || !needle) {
+          this.ranges = []
+          this.clearHighlights()
+          this.finder.set({ ...this.finder.get(), total: 0, active: 0, capped: false })
+          return
+        }
+        const lowerNeedle = needle.toLowerCase()
+        const ranges = []
+        let total = 0
+        const rows = scope.querySelectorAll('[data-chat-flow-kind]')
+        for (const row of rows) {
+          const haystack = row.textContent
+          if (!haystack || haystack.toLowerCase().indexOf(lowerNeedle) === -1) continue
+          const walker = document.createTreeWalker(row, NodeFilter.SHOW_TEXT, {
+            acceptNode(node) {
+              const text = node.nodeValue
+              if (!text || !text.trim()) return NodeFilter.FILTER_REJECT
+              const parent = node.parentElement
+              if (!parent) return NodeFilter.FILTER_REJECT
+              if (parent.closest('[hidden], [aria-hidden="true"], script, style, noscript, .cp-panel, .cp-finder')) {
+                return NodeFilter.FILTER_REJECT
+              }
+              if (!parent.getClientRects().length) return NodeFilter.FILTER_REJECT
+              return NodeFilter.FILTER_ACCEPT
+            },
+          })
+          let node = walker.nextNode()
+          while (node) {
+            const text = node.nodeValue
+            const lower = text.toLowerCase()
+            let from = 0
+            for (;;) {
+              const at = lower.indexOf(lowerNeedle, from)
+              if (at === -1) break
+              total += 1
+              if (ranges.length < MAX_MATCHES) {
+                const range = document.createRange()
+                range.setStart(node, at)
+                range.setEnd(node, at + needle.length)
+                ranges.push(range)
+              }
+              from = at + Math.max(1, needle.length)
+            }
+            node = walker.nextNode()
+          }
+        }
+        this.ranges = ranges
+        const finder = this.finder.get()
+        const active = ranges.length
+          ? preferVisible
+            ? this.pickInitialIndex(ranges)
+            : clamp(finder.active, 0, ranges.length - 1)
+          : 0
+        this.finder.set({
+          ...finder,
+          total: Math.min(total, MAX_MATCHES),
+          active,
+          capped: total > MAX_MATCHES,
+        })
+        this.applyHighlights(active)
+        if (preferVisible && ranges.length) this.scrollToActive(active)
+      }
+
+      applyHighlights(active) {
+        const css = window.CSS
+        if (!css || !css.highlights || typeof window.Highlight !== 'function') return
+        try {
+          if (!this.ranges.length) {
+            css.highlights.delete('cp-find-all')
+            css.highlights.delete('cp-find-active')
+            return
+          }
+          css.highlights.set('cp-find-all', new window.Highlight(...this.ranges))
+          const range = this.ranges[active]
+          if (range) css.highlights.set('cp-find-active', new window.Highlight(range))
+          else css.highlights.delete('cp-find-active')
+        } catch {
+          /* ignore */
+        }
+      }
+
+      clearHighlights() {
+        const css = window.CSS
+        if (!css || !css.highlights) return
+        try {
+          css.highlights.delete('cp-find-all')
+          css.highlights.delete('cp-find-active')
+        } catch {
+          /* ignore */
+        }
+      }
+
+      scrollToActive(active) {
+        const range = this.ranges[active]
+        if (!range) return
+        window.requestAnimationFrame(() => {
+          const rect = range.getBoundingClientRect()
+          if (!rect || (!rect.width && !rect.height)) return
+          const top = this.safeTop()
+          const bottom = this.safeBottom()
+          let delta = 0
+          if (rect.top < top) delta = rect.top - top
+          else if (rect.bottom > bottom) delta = rect.bottom - bottom
+          if (!delta) return
+          const port = this.scrollport()
+          try {
+            if (port === document.scrollingElement) window.scrollBy({ top: delta, behavior: 'smooth' })
+            else port.scrollBy({ top: delta, behavior: 'smooth' })
+          } catch {
+            if (port === document.scrollingElement) window.scrollBy(0, delta)
+            else port.scrollTop += delta
+          }
+        })
+      }
+
+      /* -------------------------------------------------------------- */
+      /* turn rail + history panel                                       */
+      /* -------------------------------------------------------------- */
+
+      attachRail() {
+        const scope = this.getScope()
+        const rail = this.findRail(scope)
+        if (rail === this.rail) return
+        this.detachRail()
+        this.rail = rail
+        if (!rail) return
+        rail.setAttribute('data-cp-rail', '')
+        const focusIn = () => this.openPanel()
+        rail.addEventListener('focusin', focusIn)
+        const enter = () => {
+          this.hoverSources.add('rail')
+          this.openPanel()
+        }
+        const leave = () => {
+          this.hoverSources.delete('rail')
+          this.scheduleClose()
+        }
+        const wheel = (event) => {
+          if (!this.panel.get().open || !this.listEl) return
+          event.preventDefault()
+          const delta = event.deltaMode === 1 ? event.deltaY * 16 : event.deltaY
+          this.listEl.scrollTop += delta
+        }
+        rail.addEventListener('pointerenter', enter)
+        rail.addEventListener('pointerleave', leave)
+        rail.addEventListener('wheel', wheel, { passive: false })
+        this.hoverSources = this.hoverSources || new Set()
+        this.railHandlers = () => {
+          rail.removeEventListener('focusin', focusIn)
+          rail.removeEventListener('pointerenter', enter)
+          rail.removeEventListener('pointerleave', leave)
+          rail.removeEventListener('wheel', wheel)
+          rail.removeAttribute('data-cp-rail')
+          rail.removeAttribute('data-cp-open')
+        }
+      }
+
+      detachRail() {
+        if (this.railHandlers) this.railHandlers()
+        this.railHandlers = null
+        this.rail = null
+      }
+
+      collectTurns(scope) {
+        const rows = []
+        const seen = new Set()
+        this.turnEls = new Map()
+        if (!scope) return rows
+        const candidates = scope.querySelectorAll('[data-chat-turn][data-chat-flow-kind]')
+        for (const element of candidates) {
+          if (element.getAttribute('data-chat-flow-kind') !== 'user') continue
+          const turn = Number(element.getAttribute('data-chat-turn'))
+          if (!Number.isFinite(turn) || seen.has(turn)) continue
+          const text = (element.innerText || element.textContent || '').replace(/\s+/g, ' ').trim()
+          if (!text) continue
+          seen.add(turn)
+          this.turnEls.set(turn, element)
+          rows.push({ turn, text })
+        }
+        rows.sort((a, b) => a.turn - b.turn)
+        return rows
+      }
+
+      currentTurn(scope, rows) {
+        if (!scope || !rows.length) return null
+        const scroll = scope.closest('[data-conversation-scroll]')
+        const top = scroll ? scroll.getBoundingClientRect().top : 0
+        for (const row of rows) {
+          const element = this.turnEls.get(row.turn)
+          if (!element) continue
+          if (element.getBoundingClientRect().bottom > top + 12) return row.turn
+        }
+        return rows[rows.length - 1].turn
+      }
+
+      panelGeometry() {
+        const rail = this.rail
+        const panelWidth = 340
+        const viewportWidth = window.innerWidth
+        const viewportHeight = window.innerHeight
+        const railRect = rail ? rail.getBoundingClientRect() : null
+        let right = railRect ? Math.round(viewportWidth - railRect.left + 10) : 24
+        if (viewportWidth - right - panelWidth < 8) right = Math.max(8, viewportWidth - panelWidth - 8)
+        const railTop = railRect ? railRect.top : 72
+        const railHeight = railRect ? railRect.height : 320
+        const PAD = 14
+        const PITCH = 32
+        const cap = clamp(Math.round(viewportHeight * 0.7), 200, 560)
+        const panel = this.panel.get()
+        const maxRows = Math.max(1, Math.floor((cap - PAD) / PITCH))
+        const shown = Math.min(Math.max(panel.rows.length, 1), maxRows)
+        const height = shown * PITCH + PAD
+        const top = clamp(Math.round(railTop + railHeight / 2 - height / 2), 12, viewportHeight - height - 12)
+        return { top, right, maxHeight: height }
+      }
+
+      openPanel() {
+        clearTimeout(this.closeTimer)
+        const scope = this.getScope()
+        if (!scope) return
+        const rows = this.collectTurns(scope)
+        if (!rows.length) return
+        if (!this.rail) this.attachRail()
+        this.panel.set({ ...this.panel.get(), rows })
+        const geometry = this.panelGeometry()
+        const activeTurn = this.currentTurn(scope, rows)
+        this.panel.set({ open: true, rows, activeTurn, ...geometry })
+        this.applyRailState()
+        window.requestAnimationFrame(() => this.scrollActiveIntoView())
+      }
+
+      scrollActiveIntoView() {
+        const list = this.listEl
+        const active = this.panel.get().activeTurn
+        if (!list || active == null) return
+        const row = list.querySelector(`[data-turn="${active}"]`)
+        if (!row) return
+        const listBox = list.getBoundingClientRect()
+        const rowBox = row.getBoundingClientRect()
+        if (rowBox.top < listBox.top) list.scrollTop -= listBox.top - rowBox.top + 8
+        else if (rowBox.bottom > listBox.bottom) list.scrollTop += rowBox.bottom - listBox.bottom + 8
+      }
+
+      refreshPanel() {
+        const scope = this.getScope()
+        if (!scope) return
+        const rows = this.collectTurns(scope)
+        const panel = this.panel.get()
+        if (!rows.length) {
+          this.panel.set({ ...panel, open: false, rows })
+          this.applyRailState()
+          return
+        }
+        const activeTurn = panel.activeTurn != null && rows.some((row) => row.turn === panel.activeTurn)
+          ? panel.activeTurn
+          : this.currentTurn(scope, rows)
+        this.panel.set({ ...panel, open: true, rows, activeTurn, ...this.panelGeometry() })
+        this.applyRailState()
+      }
+
+      applyRailState() {
+        if (!this.rail) return
+        if (this.panel.get().open) this.rail.setAttribute('data-cp-open', 'true')
+        else this.rail.removeAttribute('data-cp-open')
+      }
+
+      isHovering() {
+        return !!this.hoverSources && this.hoverSources.size > 0
+      }
+
+      enterPanel() {
+        this.hoverSources.add('panel')
+        this.cancelClose()
+        if (!this.panel.get().open) this.openPanel()
+      }
+
+      leavePanel() {
+        this.hoverSources.delete('panel')
+        this.scheduleClose()
+      }
+
+      scheduleClose() {
+        clearTimeout(this.closeTimer)
+        this.closeTimer = window.setTimeout(() => {
+          if (this.disposed) return
+          if (this.isHovering()) return
+          this.panel.set({ ...this.panel.get(), open: false })
+          this.applyRailState()
+        }, 140)
+      }
+
+      cancelClose() {
+        clearTimeout(this.closeTimer)
+      }
+
+      setActiveTurn(turn) {
+        const panel = this.panel.get()
+        if (panel.activeTurn === turn) return
+        this.panel.set({ ...panel, activeTurn: turn })
+      }
+
+      closePanel() {
+        this.hoverSources.clear()
+        clearTimeout(this.closeTimer)
+        this.panel.set({ ...this.panel.get(), open: false })
+        this.applyRailState()
+      }
+
+      moveRowFocus(step) {
+        const list = this.listEl
+        if (!list) return
+        const rows = list.querySelectorAll('.cp-panel-row')
+        if (!rows.length) return
+        let index = Array.prototype.indexOf.call(rows, document.activeElement)
+        if (index === -1) index = step > 0 ? -1 : 0
+        const next = rows[wrapIndex(index + step, rows.length)]
+        if (next) next.focus({ preventScroll: false })
+      }
+
+      gotoTurn(turn) {
+        const element = this.turnEls.get(turn)
+        if (!element || !element.isConnected) return
+        try {
+          element.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' })
+        } catch {
+          element.scrollIntoView()
+        }
+        this.setActiveTurn(turn)
+      }
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* React overlay                                                       */
+    /* ------------------------------------------------------------------ */
+
+    function Icon({ path }) {
+      return h(
+        'svg',
+        {
+          viewBox: '0 0 16 16',
+          width: 16,
+          height: 16,
+          fill: 'none',
+          stroke: 'currentColor',
+          strokeWidth: 1.5,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+          'aria-hidden': true,
+        },
+        h('path', { d: path }),
+      )
+    }
+
+    function ChatPolishOverlay({ ctrl, t }) {
+      const finder = useSyncExternalStore(ctrl.finder.subscribe, ctrl.finder.get, ctrl.finder.get)
+      const panel = useSyncExternalStore(ctrl.panel.subscribe, ctrl.panel.get, ctrl.panel.get)
+      const inputRef = useRef(null)
+      const listRef = useRef(null)
+
+      useEffect(() => {
+        if (!finder.open) return undefined
+        const frame = window.requestAnimationFrame(() => {
+          const input = inputRef.current
+          if (input) {
+            input.focus({ preventScroll: true })
+            input.select()
+          }
+        })
+        return () => window.cancelAnimationFrame(frame)
+      }, [finder.open, finder.nonce])
+
+      useEffect(() => {
+        ctrl.listEl = listRef.current
+        return () => {
+          if (ctrl.listEl === listRef.current) ctrl.listEl = null
+        }
+      }, [ctrl])
+
+      const hasQuery = finder.query.length > 0
+      const counter = hasQuery
+        ? `${finder.total > 0 ? finder.active + 1 : 0}/${finder.total}${finder.capped ? '+' : ''}`
+        : ''
+
+      const onInputKeyDown = (event) => {
+        if (event.isComposing || event.keyCode === 229) return
+        if (event.key === 'Enter') {
+          event.preventDefault()
+          event.stopPropagation()
+          ctrl.next(event.shiftKey ? -1 : 1)
+        } else if (event.key === 'Escape') {
+          event.preventDefault()
+          event.stopPropagation()
+          ctrl.closeFinder()
+        }
+      }
+
+      const finderNode = finder.open
+        ? h(
+            'div',
+            {
+              key: 'finder',
+              className: 'cp-finder',
+              role: 'search',
+              'aria-label': t('finder.label'),
+              style: { top: finder.top, right: finder.right },
+            },
+            h('input', {
+              ref: inputRef,
+              className: 'cp-finder-input',
+              type: 'text',
+              'aria-label': t('finder.label'),
+              value: finder.query,
+              placeholder: t('finder.placeholder'),
+              spellCheck: false,
+              autoComplete: 'off',
+              onKeyDown: onInputKeyDown,
+              onChange: (event) => ctrl.setQuery(event.target.value),
+            }),
+            h('span', {
+              className: `cp-finder-count${hasQuery && finder.total === 0 ? ' is-empty' : ''}`,
+              'aria-live': 'polite',
+            }, counter),
+            h('span', { className: 'cp-finder-divider' }),
+            h('button', {
+              type: 'button',
+              className: 'cp-icon-btn',
+              title: t('finder.prev'),
+              'aria-label': t('finder.prev'),
+              disabled: !finder.total,
+              onClick: () => ctrl.next(-1),
+            }, h(Icon, { path: 'M4 10l4-4 4 4' })),
+            h('button', {
+              type: 'button',
+              className: 'cp-icon-btn',
+              title: t('finder.next'),
+              'aria-label': t('finder.next'),
+              disabled: !finder.total,
+              onClick: () => ctrl.next(1),
+            }, h(Icon, { path: 'M4 6l4 4 4-4' })),
+            h('button', {
+              type: 'button',
+              className: 'cp-icon-btn',
+              title: t('finder.close'),
+              'aria-label': t('finder.close'),
+              onClick: () => ctrl.closeFinder(),
+            }, h(Icon, { path: 'M4 4l8 8M12 4l-8 8' })),
+          )
+        : null
+
+      const panelNode = h(
+        'div',
+        {
+          key: 'panel',
+          className: 'cp-panel',
+          'data-open': panel.open ? 'true' : 'false',
+          role: 'group',
+          'aria-label': t('panel.label'),
+          onKeyDown: (event) => {
+            if (event.key === 'Escape') {
+              event.preventDefault()
+              event.stopPropagation()
+              ctrl.closePanel()
+              return
+            }
+            if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+              event.preventDefault()
+              ctrl.moveRowFocus(event.key === 'ArrowDown' ? 1 : -1)
+            }
+          },
+          style: { top: panel.top, right: panel.right, maxHeight: panel.maxHeight },
+          onPointerEnter: () => ctrl.enterPanel(),
+          onPointerLeave: () => ctrl.leavePanel(),
+        },
+        h(
+          'div',
+          { className: 'cp-panel-scroll', ref: listRef },
+          panel.rows.length === 0
+            ? h('div', { className: 'cp-panel-empty' }, t('panel.empty'))
+            : panel.rows.map((row) =>
+                h(
+                  'button',
+                  {
+                    key: row.turn,
+                    type: 'button',
+                    'data-turn': row.turn,
+                    title: row.text,
+                    'aria-current': panel.activeTurn === row.turn ? 'true' : undefined,
+                    className: `cp-panel-row${panel.activeTurn === row.turn ? ' is-active' : ''}`,
+                    onClick: () => ctrl.gotoTurn(row.turn),
+                    onPointerEnter: () => ctrl.setActiveTurn(row.turn),
+                  },
+                  h('span', { className: 'cp-panel-text' }, row.text),
+                  h('span', { className: 'cp-panel-dash', 'aria-hidden': true }),
+                ),
+              ),
+        ),
+      )
+
+      return h(React.Fragment, null, h('style', { key: 'css' }, CSS), finderNode, panelNode)
+    }
+
+    /* ------------------------------------------------------------------ */
+    /* module                                                              */
+    /* ------------------------------------------------------------------ */
+
+    return {
+      inject: ['slots', 'locale'],
+      apply(ctx) {
+        const t = ctx.locale.bind(NS)
+        let ctrl = null
+
+        ctx.effect(() => ctx.locale.register(NS, { en: EN, zh: ZH }), 'chat-polish: locale')
+
+        ctx.slots.inject('shell.overlay', () =>
+          ctx.slots.register(
+            { name: 'shell.overlay', id: 'chat-polish.overlay', order: 100 },
+            () => h(ChatPolishOverlay, { ctrl, t }),
+          ),
+        )
+
+        ctx.effect(() => {
+          ctrl = new ChatPolishController({ t })
+          ctrl.start()
+          return () => {
+            if (ctrl) ctrl.dispose()
+            ctrl = null
+          }
+        }, 'chat-polish: runtime')
+      },
+    }
+  },
+})

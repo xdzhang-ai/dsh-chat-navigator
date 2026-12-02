@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Chat Polish",
+    "description": "Find inside the conversation with Cmd/Ctrl+F, and hover the turn rail to jump between turns.",
+    "detail": "docs/DETAIL.md"
+  }
+}
