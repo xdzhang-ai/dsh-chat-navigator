@@ -22,7 +22,8 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     const NS = 'dsh-chat-polish'
-    const MAX_MATCHES = 2000
+    const BUILD_VERSION = '0.2.22'
+  const MAX_MATCHES = 2000
 
     const EN = {
       'finder.label': 'Search conversation',
@@ -216,44 +217,48 @@ window.__ModuleLoader__.load({
         color: var(--dsw-alias-label-primary);
         font-weight: 500;
       }
+      .cp-panel-mark {
+        flex: none;
+        position: relative;
+        width: 26px;
+        height: 12px;
+        color: var(--dsw-alias-label-secondary);
+      }
+      .cp-panel-mark::after {
+        content: '';
+        position: absolute;
+        right: 0;
+        top: 6px;
+        width: 10px;
+        height: 1px;
+        border-radius: 1px;
+        background: currentColor;
+        opacity: 0.75;
+        transform-origin: right center;
+        transition: transform 0.15s ease, opacity 0.15s ease;
+      }
+      .cp-panel-row:hover .cp-panel-mark::after {
+        transform: scaleX(1.6);
+        opacity: 1;
+      }
+      .cp-panel-row.is-active .cp-panel-mark {
+        color: var(--dsw-alias-label-primary);
+      }
+      .cp-panel-row.is-active .cp-panel-mark::after {
+        transform: scaleX(2.6);
+        opacity: 1;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .cp-panel-mark::after {
+          transition: none;
+        }
+      }
       .cp-panel-text {
         flex: 1 1 auto;
         min-width: 0;
         overflow: hidden;
         text-overflow: ellipsis;
         white-space: nowrap;
-      }
-      .cp-panel-dash {
-        display: flex;
-        flex: none;
-        align-items: center;
-        justify-content: flex-end;
-        width: 26px;
-        height: 12px;
-        opacity: 0.55;
-        transition: opacity 0.16s ease;
-      }
-      .cp-panel-dash::after {
-        content: '';
-        display: block;
-        width: 10px;
-        height: 2px;
-        border-radius: 2px;
-        background: currentColor;
-        transform-origin: right center;
-        transition: transform 0.16s ease;
-      }
-      .cp-panel-row:hover .cp-panel-dash {
-        opacity: 0.75;
-      }
-      .cp-panel-row.is-active .cp-panel-dash {
-        opacity: 1;
-      }
-      .cp-panel-row:hover .cp-panel-dash::after {
-        transform: scaleX(1.6);
-      }
-      .cp-panel-row.is-active .cp-panel-dash::after {
-        transform: scaleX(2.6);
       }
       .cp-panel-empty {
         padding: 10px 14px;
@@ -277,9 +282,6 @@ window.__ModuleLoader__.load({
         .cp-panel {
           animation: none !important;
           transition-duration: 0.001s !important;
-        }
-        .cp-panel-dash::after {
-          transition: none !important;
         }
       }
     `
@@ -393,6 +395,11 @@ window.__ModuleLoader__.load({
         this.syncTimer = 0
         this.savedFocus = null
         this.disposed = false
+        this.hookedPorts = new WeakSet()
+        this.cpWrites = []
+        this.cpGuards = []
+        this.selfWriting = false
+        this.hostWriteSince = 0
       }
 
       /* -------------------------------------------------------------- */
@@ -802,6 +809,7 @@ window.__ModuleLoader__.load({
         this.clipCache = new Map()
         const lowerNeedle = needle.toLowerCase()
         const ranges = []
+        const rowTurns = []
         let total = 0
         const port = this.scrollport()
         const portRect = port.getBoundingClientRect()
@@ -831,6 +839,7 @@ window.__ModuleLoader__.load({
             },
           })
           const rowRanges = []
+          const rowTurn = row.getAttribute('data-chat-turn')
           let node = walker.nextNode()
           while (node) {
             const text = node.nodeValue
@@ -856,10 +865,14 @@ window.__ModuleLoader__.load({
             if (!insideContent(rect)) continue
             if (this.clippedOut(rect, this.clipsFor(parent, port, this.clipCache))) continue
             total += 1
-            if (ranges.length < MAX_MATCHES) ranges.push(range)
+            if (ranges.length < MAX_MATCHES) {
+              ranges.push(range)
+              rowTurns.push(rowTurn)
+            }
           }
         }
         this.ranges = ranges
+        this.hitTurns = rowTurns
         const finder = this.finder.get()
         const active = ranges.length
           ? preferVisible
@@ -921,10 +934,59 @@ window.__ModuleLoader__.load({
             this.rescanKeepingActive()
             range = this.ranges[this.finder.get().active]
           }
-          if (!range || !range.startContainer.isConnected) return
+          if (!range || !range.startContainer.isConnected) {
+            const turn = this.hitTurns && this.hitTurns[this.finder.get().active]
+            const element = turn ? this.rowOf(turn) : null
+            if (element && element.isConnected) this.ensureVisible(element, null)
+            return
+          }
           const row = range.startContainer.parentElement
           this.ensureVisible(range, row ? row.closest('[data-chat-flow-kind]') || row : null)
         })
+      }
+
+      /** The host's own rail mark for a turn, used when the fiber is not readable. */
+      railButtonFor(turn) {
+        const scope = this.getScope()
+        const rail = this.rail || (scope ? this.findRail(scope) : null)
+        if (!rail) return null
+        const buttons = rail.querySelectorAll('button[data-index]')
+        for (const button of buttons) {
+          const label = button.getAttribute('aria-label') || ''
+          const digits = label.match(/(\d+)/)
+          if (digits && Number(digits[1]) === turn) return button
+        }
+        return null
+      }
+
+      /**
+       * A turn known only from the outline cannot be scrolled to until the host
+       * has rendered it. Keep checking for a while: if the host lands
+       * elsewhere, or never lands, finish the jump ourselves.
+       */
+      retryLanding(turn) {
+        window.clearTimeout(this.landRetry)
+        let tries = 0
+        const tick = () => {
+          if (this.disposed) return
+          const element = this.rowOf(turn)
+          const rect = element && element.isConnected ? element.getBoundingClientRect() : null
+          if (rect && rect.height > 0) {
+            const band = this.bandFor(this.scrollport())
+            if (rect.top >= band.top - 4 && rect.top <= band.top + 40) return
+            // Give the host a couple of beats to land it; then finish ourselves.
+            tries += 1
+            if (tries >= 2) {
+              this.ensureVisible(element, null, 'top')
+              return
+            }
+          } else {
+            tries += 1
+            if (tries >= 10) return
+          }
+          this.landRetry = window.setTimeout(tick, 200)
+        }
+        this.landRetry = window.setTimeout(tick, 240)
       }
 
       /**
@@ -957,46 +1019,7 @@ window.__ModuleLoader__.load({
        * scroll anchoring move the target while the animation runs, and the
        * host may pin the transcript back to the tail.
        */
-      animateScroll(port, target, token, limit = 1600) {
-        const isRoot = port === (document.scrollingElement || document.documentElement)
-        const maxTop = isRoot
-          ? Math.max(0, (document.scrollingElement || document.documentElement).scrollHeight - window.innerHeight)
-          : Math.max(0, port.scrollHeight - port.clientHeight)
-        const goal = clamp(Math.round(target), 0, maxTop)
-        let cur = isRoot ? window.scrollY : port.scrollTop
-        return new Promise((resolve) => {
-          const startedAt = window.performance.now()
-          let lastAt = startedAt
-          // Time-based ease, independent of the frame rate. The loop only
-          // writes: measuring the target on every frame forced a synchronous
-          // layout and made both the finder and the panel motion stutter.
-          // Long jumps used to run ~1s (60 paints of freshly mounted prose, which
-          // reads as stutter); scale the ease so any distance settles in ~380ms.
-          const tau = clamp(380 / Math.log(Math.max(Math.abs(goal - cur), 2) / 1.5), 45, 100)
-          const step = (now) => {
-            if (this.disposed || token !== this.scrollToken) {
-              resolve(false)
-              return
-            }
-            const dt = Math.max(1, now - lastAt)
-            lastAt = now
-            const delta = goal - cur
-            if (Math.abs(delta) < 1.5) {
-              resolve(true)
-              return
-            }
-            if (now - startedAt > limit) {
-              resolve(Math.abs(delta) < 60)
-              return
-            }
-            cur += delta * (1 - Math.exp(-dt / tau))
-            if (isRoot) window.scrollTo(0, cur)
-            else port.scrollTop = cur
-            window.requestAnimationFrame(step)
-          }
-          window.requestAnimationFrame(step)
-        })
-      }
+
 
       /**
        * Keep `target` (Range or Element) inside the visible band of whichever
@@ -1005,120 +1028,52 @@ window.__ModuleLoader__.load({
        */
       ensureVisible(target, fallback, align = 'band') {
         const node = target instanceof Range ? target.startContainer : target
-        const candidates = this.scrollCandidates(node)
-        const token = (this.scrollToken = (this.scrollToken || 0) + 1)
-        clearTimeout(this.scrollGuard)
-        this.scrolling = true
-        const finish = () => {
-          if (token !== this.scrollToken) return
-          clearTimeout(this.scrollGuard)
-          this.scrolling = false
+        const live = node instanceof Node && node.isConnected
+        let rect = live ? target.getBoundingClientRect() : null
+        if ((!rect || (!rect.height && !rect.width)) && fallback instanceof Element && fallback.isConnected) {
+          rect = fallback.getBoundingClientRect()
         }
-        // A wedged flag would permanently block the idle re-scan, so never let
-        // it outlive the animation by much.
-        this.scrollGuard = window.setTimeout(finish, 1500)
-        const moveBy = (port, anchor, band) => {
-          const rect = anchor.getBoundingClientRect()
-          if (!rect || (!rect.width && !rect.height)) return null
-          if (align === 'top') return rect.top - (band.top + 8)
-          if (rect.top < band.top) return rect.top - band.top
-          if (rect.bottom > band.bottom) return rect.bottom - band.bottom
-          return 0
-        }
-        const seek = (index, retries) => {
-          if (this.disposed || token !== this.scrollToken) return finish()
-          const port = candidates[index]
-          if (!port) return finish()
-          const anchor = target instanceof Range && !target.startContainer.isConnected ? fallback : target
-          if (!anchor) return finish()
-          const band = this.bandFor(port)
-          const delta = moveBy(port, anchor, band)
-          if (delta === null) return finish()
-          // Already there: still keep the guard alive, because the host can
-          // restore its own anchor a moment later and would otherwise move a
-          // viewport nobody is watching.
-          if (Math.abs(delta) < 2) {
-            this.watchArrival(port, anchor, token)
-            return finish()
-          }
-          const isRoot = port === (document.scrollingElement || document.documentElement)
-          const before = isRoot ? window.scrollY : port.scrollTop
-          this.animateScroll(port, before + delta, token).then((settled) => {
-            if (token !== this.scrollToken) return
-            const after = isRoot ? window.scrollY : port.scrollTop
-            const stuck = Math.abs(after - before) < 2
-            if (!settled && stuck) return seek(index + 1, 0)
-            if (!settled) return finish()
-            window.setTimeout(() => {
-              if (this.disposed || token !== this.scrollToken) return
-              const anchor = target instanceof Range && !target.startContainer.isConnected ? fallback : target
-              const left = moveBy(port, anchor, this.bandFor(port))
-              if (left === null || Math.abs(left) < 4) {
-                if (anchor) this.watchArrival(port, anchor, token)
-                return finish()
-              }
-              if (stuck && retries < 1) return seek(index + 1, 0)
-              if (retries < 2) return seek(index, retries + 1)
-              finish()
-            }, 90)
-          })
-        }
-        seek(0, 0)
-      }
-
-      /**
-       * The host drives its own scroll writes (streaming follow, fold batches,
-       * paging compensation) and can pull the viewport away right after the
-       * jump lands, which reads as "it went there, then snapped back". Re-assert
-       * the match for a short window unless the user scrolls themselves.
-       */
-      watchArrival(port, anchor, token) {
-        if (this.disposed) return
+        if (!rect || (!rect.height && !rect.width)) return
+        const port = this.scrollCandidates(live ? node : fallback)[0]
+        if (!port) return
         const isRoot = port === (document.scrollingElement || document.documentElement)
-        // Paging can finish seconds later (network + layout), replace the rows
-        // holding the match, and then restore the anchor captured before the
-        // jump. Watch long enough to survive that, but never against the reader.
-        const deadline = window.performance.now() + 8000
-        let lastRescan = 0
-        const nodeOf = (target) => (target instanceof Range ? target.startContainer : target)
-        const tick = () => {
-          if (this.disposed || token !== this.scrollToken) return
-          const now = window.performance.now()
-          if (now > deadline) return
-          if (!this.finder.get().open) return
-          if (this.gestureAt && now - this.gestureAt < 900) return
-          let target = anchor
-          const node = nodeOf(target)
-          if (!node || !node.isConnected) {
-            if (now - lastRescan > 400) {
-              lastRescan = now
-              this.rescanKeepingActive()
-            }
-            target = this.ranges[this.finder.get().active]
-            if (!target || !nodeOf(target) || !nodeOf(target).isConnected) {
-              window.setTimeout(tick, 140)
-              return
-            }
-          }
-          const rect = target.getBoundingClientRect()
-          if (!rect || (!rect.width && !rect.height)) {
-            window.setTimeout(tick, 140)
-            return
-          }
-          const band = this.bandFor(port)
-          let want = 0
-          if (rect.top < band.top) want = rect.top - band.top
-          else if (rect.bottom > band.bottom) want = rect.bottom - band.bottom
-          if (Math.abs(want) > 12) {
-            const before = isRoot ? window.scrollY : port.scrollTop
-            if (isRoot) window.scrollTo(0, before + want)
-            else port.scrollTop = before + want
-          }
-          window.setTimeout(tick, 140)
+        const band = this.bandFor(port)
+        let delta = 0
+        if (align === 'top') delta = rect.top - (band.top + 8)
+        else if (rect.top < band.top) delta = rect.top - (band.top + 8)
+        else if (rect.bottom > band.bottom) delta = rect.bottom - (band.bottom - 8)
+        if (Math.abs(delta) < 1) return
+        const cur = isRoot ? window.scrollY : port.scrollTop
+        const maxTop = isRoot
+          ? Math.max(0, (document.scrollingElement || document.documentElement).scrollHeight - window.innerHeight)
+          : Math.max(0, port.scrollHeight - port.clientHeight)
+        const top = clamp(Math.round(cur + delta), 0, maxTop)
+        this.selfWriting = true
+        try {
+          if (isRoot) window.scrollTo(0, top)
+          else port.scrollTop = top
+        } finally {
+          this.selfWriting = false
         }
-        window.setTimeout(tick, 200)
       }
 
+      writeScroll(port, delta, tag = 'self') {
+        const isRoot = port === (document.scrollingElement || document.documentElement)
+        const before = isRoot ? window.scrollY : port.scrollTop
+        this.noteWrite(before + delta, tag)
+        this.selfWriting = true
+        try {
+          if (isRoot) window.scrollTo(0, before + delta)
+          else port.scrollTop = before + delta
+        } finally {
+          this.selfWriting = false
+        this.hostWriteSince = 0
+        }
+      }
+      noteWrite(value, tag) {
+        this.cpWrites.push([Math.round(window.performance.now() - (this.traceStart || 0)), Math.round(value), tag])
+        if (this.cpWrites.length > 60) this.cpWrites.shift()
+      }
       /* -------------------------------------------------------------- */
       /* turn rail + history panel                                       */
       /* -------------------------------------------------------------- */
@@ -1357,31 +1312,205 @@ window.__ModuleLoader__.load({
         if (next) next.focus({ preventScroll: false })
       }
 
+      rowOf(turn) {
+        // The collected map can lag behind a re-render; the DOM is the truth.
+        const known = this.turnEls.get(turn)
+        if (known && known.isConnected) return known
+        const scope = this.getScope()
+        return scope ? scope.querySelector(`[data-chat-turn="${turn}"]`) : null
+      }
       gotoTurn(turn) {
         // A new navigation supersedes whatever the previous one was guarding:
         // the arrival watchdog belongs to one jump and must not drag the page
         // back after the reader has chosen another turn.
         this.scrollToken = (this.scrollToken || 0) + 1
+        this.corrections = 0
+        // If the host is mid-paging it is writing the scroll position every
+        // frame; animating now would race it frame by frame and look like a
+        // bounce. Wait for it to settle, then animate once.
+        this.performJump(turn)
+      }
+      performJump(turn) {
         this.setActiveTurn(turn)
-        const element = this.turnEls.get(turn)
-        if (element && element.isConnected) {
-          // A loaded turn is right here: scroll it ourselves so the jump keeps
-          // the find bar's easing instead of the host's instant landing.
-          this.ensureVisible(element, null, 'top')
-          return
-        }
-        // A turn only known from the session outline: the host owns paging it
-        // in and landing on it, so ask it to navigate.
+        // Prefer the host's own navigation: it is the path the native rail
+        // marks use, so the host keeps its scroll observation and the rail's
+        // active marker in sync. Our own scrolling silently desynced them.
         const model = this.railModel()
         const item = model ? model.items.find((candidate) => candidate && candidate.turn === turn) : undefined
         if (item !== undefined) {
+          // Click the host's own mark for this turn when it is rendered: that
+          // runs the exact handler the native short bar uses, so its own
+          // navigation, landing and rail highlight all stay in charge.
+          const index = model.items.indexOf(item)
+          const mark = index >= 0 && this.rail ? this.rail.querySelector(`button[data-index="${index}"]`) : null
+          if (mark) {
+            mark.click()
+            this.retryLanding(turn)
+            return
+          }
           try {
             model.onNavigate(item)
+            this.retryLanding(turn)
+            return
           } catch {
-            /* ignore: nothing else can reach an unloaded turn */
+            /* fall through to the mark or our own scroll */
           }
         }
+        const button = this.railButtonFor(turn)
+        if (button) {
+          button.click()
+          this.retryLanding(turn)
+          return
+        }
+        const element = this.rowOf(turn)
+        if (element && element.isConnected) this.ensureVisible(element, null, 'top')
       }
+
+      /** The host's own rail mark for a turn, used when the fiber is not readable. */
+
+      /**
+       * A turn known only from the outline cannot be scrolled to until the host
+       * has rendered it. Keep checking for a while: if the host lands
+       * elsewhere, or never lands, finish the jump ourselves.
+       */
+
+      /**
+       * Every element that could scroll `node` into view, most specific first:
+       * the host's marked scrollport, then any scrolling ancestor, then the
+       * document. The find bar and the turn panel must follow whichever one
+       * actually moves the transcript.
+       */
+      scrollCandidates(node) {
+        const list = []
+        const scope = this.getScope()
+        const marked = scope ? scope.closest('[data-conversation-scroll]') : null
+        if (marked && marked.contains(node)) list.push(marked)
+        let element = node instanceof Element ? node : node && node.parentElement
+        for (; element; element = element.parentElement) {
+          if (!(element instanceof HTMLElement) || list.includes(element)) continue
+          const overflow = getComputedStyle(element).overflowY
+          if (!/(auto|scroll|overlay)/.test(overflow)) continue
+          if (element.scrollHeight <= element.clientHeight + 2) continue
+          list.push(element)
+        }
+        const root = document.scrollingElement || document.documentElement
+        if (!list.includes(root)) list.push(root)
+        return list
+      }
+
+      /**
+       * Drive `scrollTop` ourselves, easing toward the live delta every frame.
+       * A single smooth `scrollBy` is not enough here: streaming replies and
+       * scroll anchoring move the target while the animation runs, and the
+       * host may pin the transcript back to the tail.
+       */
+
+
+      /**
+       * Keep `target` (Range or Element) inside the visible band of whichever
+       * ancestor really scrolls it. Falls through candidates when one of them
+       * cannot move.
+       */
+      ensureVisible(target, fallback, align = 'band') {
+        const node = target instanceof Range ? target.startContainer : target
+        const live = node instanceof Node && node.isConnected
+        let rect = live ? target.getBoundingClientRect() : null
+        if ((!rect || (!rect.height && !rect.width)) && fallback instanceof Element && fallback.isConnected) {
+          rect = fallback.getBoundingClientRect()
+        }
+        if (!rect || (!rect.height && !rect.width)) return
+        const port = this.scrollCandidates(live ? node : fallback)[0]
+        if (!port) return
+        const isRoot = port === (document.scrollingElement || document.documentElement)
+        const band = this.bandFor(port)
+        let delta = 0
+        if (align === 'top') delta = rect.top - (band.top + 8)
+        else if (rect.top < band.top) delta = rect.top - (band.top + 8)
+        else if (rect.bottom > band.bottom) delta = rect.bottom - (band.bottom - 8)
+        if (Math.abs(delta) < 1) return
+        const cur = isRoot ? window.scrollY : port.scrollTop
+        const maxTop = isRoot
+          ? Math.max(0, (document.scrollingElement || document.documentElement).scrollHeight - window.innerHeight)
+          : Math.max(0, port.scrollHeight - port.clientHeight)
+        const top = clamp(Math.round(cur + delta), 0, maxTop)
+        this.selfWriting = true
+        try {
+          if (isRoot) window.scrollTo(0, top)
+          else port.scrollTop = top
+        } finally {
+          this.selfWriting = false
+        }
+      }
+
+      writeScroll(port, delta, tag = 'self') {
+        const isRoot = port === (document.scrollingElement || document.documentElement)
+        const before = isRoot ? window.scrollY : port.scrollTop
+        this.noteWrite(before + delta, tag)
+        this.selfWriting = true
+        try {
+          if (isRoot) window.scrollTo(0, before + delta)
+          else port.scrollTop = before + delta
+        } finally {
+          this.selfWriting = false
+        this.hostWriteSince = 0
+        }
+      }
+      noteWrite(value, tag) {
+        this.cpWrites.push([Math.round(window.performance.now() - (this.traceStart || 0)), Math.round(value), tag])
+        if (this.cpWrites.length > 60) this.cpWrites.shift()
+      }
+      /* -------------------------------------------------------------- */
+      /* turn rail + history panel                                       */
+      /* -------------------------------------------------------------- */
+
+      attachRail() {
+        const scope = this.getScope()
+        const rail = this.findRail(scope)
+        if (rail === this.rail) return
+        this.detachRail()
+        this.rail = rail
+        if (!rail) return
+        rail.setAttribute('data-cp-rail', '')
+        const focusIn = () => this.openPanel()
+        rail.addEventListener('focusin', focusIn)
+        const enter = () => {
+          this.hoverSources.add('rail')
+          this.openPanel()
+        }
+        const leave = () => {
+          this.hoverSources.delete('rail')
+          this.scheduleClose()
+        }
+        const wheel = (event) => {
+          if (!this.panel.get().open || !this.listEl) return
+          event.preventDefault()
+          const delta = event.deltaMode === 1 ? event.deltaY * 16 : event.deltaY
+          this.listEl.scrollTop += delta
+        }
+        rail.addEventListener('pointerenter', enter)
+        rail.addEventListener('pointerleave', leave)
+        rail.addEventListener('wheel', wheel, { passive: false })
+        this.hoverSources = this.hoverSources || new Set()
+        this.railHandlers = () => {
+          rail.removeEventListener('focusin', focusIn)
+          rail.removeEventListener('pointerenter', enter)
+          rail.removeEventListener('pointerleave', leave)
+          rail.removeEventListener('wheel', wheel)
+          rail.removeAttribute('data-cp-rail')
+          rail.removeAttribute('data-cp-open')
+        }
+      }
+
+      detachRail() {
+        if (this.railHandlers) this.railHandlers()
+        this.railHandlers = null
+        this.rail = null
+      }
+
+      railModel() {
+        return railModelOf(this.rail)
+      }
+
     }
 
     /* ------------------------------------------------------------------ */
@@ -1550,7 +1679,14 @@ window.__ModuleLoader__.load({
                     { className: 'cp-panel-text' },
                     row.text || t('panel.turn').replace('{turn}', String(row.turn)),
                   ),
-                  h('span', { className: 'cp-panel-dash', 'aria-hidden': true }),
+                  // A copy of the host's own mark, drawn where the native rail
+                  // sits, so the panel reads as "the rail, with labels".
+                  h('span', {
+                    key: 'mark',
+                    className: 'cp-panel-mark',
+                    'data-active': panel.activeTurn === row.turn ? 'true' : undefined,
+                    'aria-hidden': true,
+                  }),
                 ),
               ),
         ),
