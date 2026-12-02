@@ -438,6 +438,15 @@ window.__ModuleLoader__.load({
         }
         window.addEventListener('scroll', this.onScroll, { capture: true, passive: true })
 
+        // Any deliberate gesture means the reader owns the viewport: the arrival
+        // watchdog must never fight them for it.
+        this.onGesture = () => {
+          this.gestureAt = window.performance.now()
+        }
+        for (const type of ['wheel', 'pointerdown', 'touchstart']) {
+          window.addEventListener(type, this.onGesture, { capture: true, passive: true })
+        }
+
         this.observer = new MutationObserver(() => this.scheduleSync())
         // Attribute changes matter too: expanding a folded process block only
         // removes `data-turn-process-hidden`, and the find pool must follow.
@@ -458,11 +467,18 @@ window.__ModuleLoader__.load({
         document.removeEventListener('keydown', this.onKeyDown, true)
         window.removeEventListener('resize', this.onResize)
         window.removeEventListener('scroll', this.onScroll, true)
+        if (this.onGesture) {
+          for (const type of ['wheel', 'pointerdown', 'touchstart']) {
+            window.removeEventListener(type, this.onGesture, true)
+          }
+        }
         if (this.scrollRaf) window.cancelAnimationFrame(this.scrollRaf)
         if (this.observer) this.observer.disconnect()
         clearTimeout(this.scanTimer)
         clearTimeout(this.closeTimer)
         clearTimeout(this.syncTimer)
+        clearTimeout(this.idleScanTimer)
+        clearTimeout(this.scrollGuard)
         this.detachRail()
         this.clearHighlights()
       }
@@ -941,7 +957,9 @@ window.__ModuleLoader__.load({
           // Time-based ease, independent of the frame rate. The loop only
           // writes: measuring the target on every frame forced a synchronous
           // layout and made both the finder and the panel motion stutter.
-          const tau = 120
+          // Long jumps used to run ~1s (60 paints of freshly mounted prose, which
+          // reads as stutter); scale the ease so any distance settles in ~380ms.
+          const tau = clamp(380 / Math.log(Math.max(Math.abs(goal - cur), 2) / 1.5), 45, 100)
           const step = (now) => {
             if (this.disposed || token !== this.scrollToken) {
               resolve(false)
@@ -1014,8 +1032,12 @@ window.__ModuleLoader__.load({
             if (!settled) return finish()
             window.setTimeout(() => {
               if (this.disposed || token !== this.scrollToken) return
-              const left = moveBy(port, target instanceof Range && !target.startContainer.isConnected ? fallback : target, this.bandFor(port))
-              if (left === null || Math.abs(left) < 4) return finish()
+              const anchor = target instanceof Range && !target.startContainer.isConnected ? fallback : target
+              const left = moveBy(port, anchor, this.bandFor(port))
+              if (left === null || Math.abs(left) < 4) {
+                if (anchor) this.watchArrival(port, anchor, token)
+                return finish()
+              }
               if (stuck && retries < 1) return seek(index + 1, 0)
               if (retries < 2) return seek(index, retries + 1)
               finish()
@@ -1023,6 +1045,39 @@ window.__ModuleLoader__.load({
           })
         }
         seek(0, 0)
+      }
+
+      /**
+       * The host drives its own scroll writes (streaming follow, fold batches,
+       * paging compensation) and can pull the viewport away right after the
+       * jump lands, which reads as "it went there, then snapped back". Re-assert
+       * the match for a short window unless the user scrolls themselves.
+       */
+      watchArrival(port, anchor, token) {
+        if (this.disposed) return
+        const deadline = window.performance.now() + 1400
+        const isRoot = port === (document.scrollingElement || document.documentElement)
+        const tick = () => {
+          if (this.disposed || token !== this.scrollToken) return
+          const now = window.performance.now()
+          if (now > deadline) return
+          if (this.gestureAt && now - this.gestureAt < 900) return
+          const node = anchor instanceof Range ? anchor.startContainer : anchor
+          if (!node || !node.isConnected) return
+          const rect = anchor.getBoundingClientRect()
+          if (!rect || (!rect.width && !rect.height)) return
+          const band = this.bandFor(port)
+          let want = 0
+          if (rect.top < band.top) want = rect.top - band.top
+          else if (rect.bottom > band.bottom) want = rect.bottom - band.bottom
+          if (Math.abs(want) > 12) {
+            const before = isRoot ? window.scrollY : port.scrollTop
+            if (isRoot) window.scrollTo(0, before + want)
+            else port.scrollTop = before + want
+          }
+          window.setTimeout(tick, 180)
+        }
+        window.setTimeout(tick, 240)
       }
 
       /* -------------------------------------------------------------- */
