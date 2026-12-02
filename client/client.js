@@ -439,7 +439,14 @@ window.__ModuleLoader__.load({
         window.addEventListener('scroll', this.onScroll, { capture: true, passive: true })
 
         this.observer = new MutationObserver(() => this.scheduleSync())
-        this.observer.observe(document.body, { childList: true, subtree: true })
+        // Attribute changes matter too: expanding a folded process block only
+        // removes `data-turn-process-hidden`, and the find pool must follow.
+        this.observer.observe(document.body, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ['hidden', 'aria-hidden', 'data-turn-process-hidden'],
+        })
 
         this.attachRail()
         this.syncTimer = window.setTimeout(() => this.sync(), 300)
@@ -505,7 +512,7 @@ window.__ModuleLoader__.load({
           // every batch makes Enter and wheel scrolling stutter. Rebuild the
           // match pool only when the page has been quiet, and only while no
           // scroll animation is running.
-          if (!this.scrolling && window.performance.now() - this.lastScanAt > 500) this.scheduleScanIdle()
+          if (window.performance.now() - this.lastScanAt > 420) this.scheduleScanIdle()
         }
         if (this.panel.get().open) this.refreshPanel()
       }
@@ -514,12 +521,22 @@ window.__ModuleLoader__.load({
         clearTimeout(this.idleScanTimer)
         const run = () => {
           this.idleScanTimer = 0
-          if (this.disposed || this.scrolling) return
+          if (this.disposed) return
+          // Defer while an animation owns the viewport instead of dropping the
+          // update: a dropped scan left expanded process blocks unsearchable.
+          if (this.scrolling) {
+            this.idleScanTimer = window.setTimeout(run, 200)
+            return
+          }
+          if (window.performance.now() - this.lastScanAt < 400) {
+            this.idleScanTimer = window.setTimeout(run, 160)
+            return
+          }
           const finder = this.finder.get()
           if (!finder.open || !finder.query) return
           this.scan(finder.query, false, finder.active)
         }
-        this.idleScanTimer = window.setTimeout(run, 260)
+        this.idleScanTimer = window.setTimeout(run, 220)
       }
 
       /* -------------------------------------------------------------- */
@@ -624,6 +641,17 @@ window.__ModuleLoader__.load({
         return this.bandFor(this.scrollport()).bottom
       }
 
+      isVisible(element) {
+        if (typeof element.checkVisibility === 'function') {
+          try {
+            return element.checkVisibility({ checkVisibilityCSS: true, checkOpacity: true, contentVisibilityAuto: true })
+          } catch {
+            /* fall back to a rect probe */
+          }
+        }
+        return element.getClientRects().length > 0
+      }
+
       pickInitialIndex(ranges) {
         const top = this.safeTop()
         for (let index = 0; index < ranges.length; index += 1) {
@@ -717,7 +745,11 @@ window.__ModuleLoader__.load({
               if (!text || !text.trim()) return NodeFilter.FILTER_REJECT
               const parent = node.parentElement
               if (!parent) return NodeFilter.FILTER_REJECT
-              if (parent.closest('[hidden], [aria-hidden="true"], script, style, noscript, .cp-panel, .cp-finder')) {
+              if (
+                parent.closest(
+                  '[hidden], [aria-hidden="true"], script, style, noscript, .cp-panel, .cp-finder, [data-turn-process-hidden]',
+                )
+              ) {
                 return NodeFilter.FILTER_REJECT
               }
               return NodeFilter.FILTER_ACCEPT
@@ -727,6 +759,20 @@ window.__ModuleLoader__.load({
           while (node) {
             const text = node.nodeValue
             const lower = text.toLowerCase()
+            if (lower.indexOf(lowerNeedle) === -1) {
+              node = walker.nextNode()
+              continue
+            }
+            // Collapsed process blocks, folded tool output and display:none
+            // panels keep their text in the DOM. Counting those produced a
+            // "3/76" where 73 hits had nowhere to scroll to, so a match only
+            // counts when its text is actually laid out. Measured per matched
+            // node only — checking every node was the layout thrash we removed.
+            const parent = node.parentElement
+            if (parent && !this.isVisible(parent)) {
+              node = walker.nextNode()
+              continue
+            }
             let from = 0
             for (;;) {
               const at = lower.indexOf(lowerNeedle, from)
@@ -888,41 +934,53 @@ window.__ModuleLoader__.load({
         const node = target instanceof Range ? target.startContainer : target
         const candidates = this.scrollCandidates(node)
         const token = (this.scrollToken = (this.scrollToken || 0) + 1)
+        clearTimeout(this.scrollGuard)
         this.scrolling = true
         const finish = () => {
-          if (token === this.scrollToken) this.scrolling = false
+          if (token !== this.scrollToken) return
+          clearTimeout(this.scrollGuard)
+          this.scrolling = false
         }
-        const seek = (index) => {
+        // A wedged flag would permanently block the idle re-scan, so never let
+        // it outlive the animation by much.
+        this.scrollGuard = window.setTimeout(finish, 1500)
+        const moveBy = (port, anchor, band) => {
+          const rect = anchor.getBoundingClientRect()
+          if (!rect || (!rect.width && !rect.height)) return null
+          if (align === 'top') return rect.top - (band.top + 8)
+          if (rect.top < band.top) return rect.top - band.top
+          if (rect.bottom > band.bottom) return rect.bottom - band.bottom
+          return 0
+        }
+        const seek = (index, retries) => {
           if (this.disposed || token !== this.scrollToken) return finish()
           const port = candidates[index]
           if (!port) return finish()
           const anchor = target instanceof Range && !target.startContainer.isConnected ? fallback : target
           if (!anchor) return finish()
-          const rect = anchor.getBoundingClientRect()
-          if (!rect || (!rect.width && !rect.height)) return finish()
           const band = this.bandFor(port)
-          let delta = 0
-          if (align === 'top') delta = rect.top - (band.top + 8)
-          else if (rect.top < band.top) delta = rect.top - band.top
-          else if (rect.bottom > band.bottom) delta = rect.bottom - band.bottom
+          const delta = moveBy(port, anchor, band)
+          if (delta === null) return finish()
           if (Math.abs(delta) < 2) return finish()
           const isRoot = port === (document.scrollingElement || document.documentElement)
           const before = isRoot ? window.scrollY : port.scrollTop
           this.animateScroll(port, before + delta, token).then((settled) => {
             if (token !== this.scrollToken) return
             const after = isRoot ? window.scrollY : port.scrollTop
-            const moved = Math.abs(after - before) > 2
-            if (!settled && !moved && Math.abs(delta) > 220) return seek(index + 1)
+            const stuck = Math.abs(after - before) < 2
+            if (!settled && stuck) return seek(index + 1, 0)
             if (!settled) return finish()
             window.setTimeout(() => {
               if (this.disposed || token !== this.scrollToken) return
-              const now = isRoot ? window.scrollY : port.scrollTop
-              if (Math.abs(now - (before + delta)) < 2) finish()
-              else seek(index)
-            }, 80)
+              const left = moveBy(port, target instanceof Range && !target.startContainer.isConnected ? fallback : target, this.bandFor(port))
+              if (left === null || Math.abs(left) < 4) return finish()
+              if (stuck && retries < 1) return seek(index + 1, 0)
+              if (retries < 2) return seek(index, retries + 1)
+              finish()
+            }, 90)
           })
         }
-        seek(0)
+        seek(0, 0)
       }
 
       /* -------------------------------------------------------------- */
