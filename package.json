@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-chat-polish",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "type": "module",
   "description": "In-conversation find bar (Cmd/Ctrl+F) and hoverable turn-history panel for DeepSeek Harness.",
@@ -20,7 +20,9 @@
     "README.md"
   ],
   "dsh": {
-    "bundle": { "patch": "./cordis.patch.yml" },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
     "client": {
       "platform": "web",
       "immediately": true

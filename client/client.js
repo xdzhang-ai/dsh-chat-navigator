@@ -32,6 +32,7 @@ window.__ModuleLoader__.load({
       'finder.close': 'Close search',
       'panel.label': 'Conversation turns',
       'panel.empty': 'No messages yet',
+      'panel.turn': 'Turn {turn}',
     }
 
     const ZH = {
@@ -42,6 +43,7 @@ window.__ModuleLoader__.load({
       'finder.close': '关闭搜索',
       'panel.label': '历史轮次',
       'panel.empty': '暂无消息',
+      'panel.turn': '第 {turn} 轮',
     }
 
     const CSS = `
@@ -205,6 +207,9 @@ window.__ModuleLoader__.load({
         background: var(--dsw-alias-interactive-bg-hover);
         color: var(--dsw-alias-label-primary);
       }
+      .cp-panel-row[data-unloaded] .cp-panel-text {
+        opacity: 0.72;
+      }
       .cp-panel-row.is-active {
         color: var(--dsw-alias-label-primary);
         font-weight: 500;
@@ -304,6 +309,33 @@ window.__ModuleLoader__.load({
 
     function clamp(value, lo, hi) {
       return Math.max(lo, Math.min(hi, value))
+    }
+
+    /**
+     * Read the host rail's own model through React's fiber props: the merged
+     * item list (including turns only known from the session outline) and the
+     * navigation callback that pages unloaded turns in. Read-only, and absent
+     * on any React build without the fiber props this walks.
+     */
+    function railModelOf(nav) {
+      if (!nav) return null
+      const key = Object.keys(nav).find(
+        (name) => name.startsWith('__reactFiber$') || name.startsWith('__reactInternalInstance$'),
+      )
+      if (!key) return null
+      let fiber = nav[key]
+      for (let depth = 0; fiber && depth < 16; depth += 1) {
+        const props = fiber.memoizedProps
+        if (props && Array.isArray(props.items) && typeof props.onNavigate === 'function') {
+          return {
+            items: props.items,
+            onNavigate: props.onNavigate,
+            activeTurn: typeof props.activeTurn === 'number' ? props.activeTurn : null,
+          }
+        }
+        fiber = fiber.return
+      }
+      return null
     }
 
     function wrapIndex(index, length) {
@@ -466,7 +498,7 @@ window.__ModuleLoader__.load({
         if (this.disposed) return
         this.attachRail()
         const finder = this.finder.get()
-        if (finder.open) this.scan(finder.query, false)
+        if (finder.open) this.scan(finder.query, false, finder.active)
         if (this.panel.get().open) this.refreshPanel()
       }
 
@@ -527,8 +559,22 @@ window.__ModuleLoader__.load({
 
       scrollport() {
         const scope = this.getScope()
-        const port = scope ? scope.closest('[data-conversation-scroll]') : null
-        return port || document.scrollingElement || document.documentElement
+        const marked = scope ? scope.closest('[data-conversation-scroll]') : null
+        if (marked) return marked
+        if (!scope) return document.scrollingElement || document.documentElement
+        return this.nearestScrollable(scope)
+      }
+
+      nearestScrollable(node) {
+        let element = node instanceof Element ? node : node && node.parentElement
+        for (; element; element = element.parentElement) {
+          if (!(element instanceof HTMLElement)) continue
+          const overflow = getComputedStyle(element).overflowY
+          if (!/(auto|scroll|overlay)/.test(overflow)) continue
+          if (element.scrollHeight <= element.clientHeight + 2) continue
+          return element
+        }
+        return document.scrollingElement || document.documentElement
       }
 
       safeTop() {
@@ -551,6 +597,7 @@ window.__ModuleLoader__.load({
       }
 
       next(step) {
+        if (!this.poolLive()) this.rescanKeepingActive()
         const finder = this.finder.get()
         const length = this.ranges.length
         if (!length) return
@@ -572,7 +619,27 @@ window.__ModuleLoader__.load({
         this.finder.set({ ...this.finder.get(), top, right })
       }
 
-      scan(query, preferVisible) {
+      /**
+       * Rebuild the match pool without moving the viewport, keeping the active
+       * index when it still exists.
+       */
+      rescanKeepingActive() {
+        const finder = this.finder.get()
+        if (!finder.open || !finder.query) return
+        this.scan(finder.query, false, finder.active)
+      }
+
+      /** False once streaming or a re-render replaced the nodes the pool points into. */
+      poolLive() {
+        const ranges = this.ranges
+        if (!ranges.length) return true
+        const active = clamp(this.finder.get().active, 0, ranges.length - 1)
+        return [ranges[0], ranges[ranges.length - 1], ranges[active]].every(
+          (range) => range === undefined || (range.startContainer.isConnected && range.endContainer.isConnected),
+        )
+      }
+
+      scan(query, preferVisible, keepActive) {
         const scope = this.getScope()
         const needle = String(query || '')
         if (!scope || !needle) {
@@ -626,7 +693,7 @@ window.__ModuleLoader__.load({
         const active = ranges.length
           ? preferVisible
             ? this.pickInitialIndex(ranges)
-            : clamp(finder.active, 0, ranges.length - 1)
+            : clamp(keepActive ?? finder.active, 0, ranges.length - 1)
           : 0
         this.finder.set({
           ...finder,
@@ -668,25 +735,50 @@ window.__ModuleLoader__.load({
       }
 
       scrollToActive(active) {
-        const range = this.ranges[active]
-        if (!range) return
+        const query = this.finder.get().query
         window.requestAnimationFrame(() => {
-          const rect = range.getBoundingClientRect()
-          if (!rect || (!rect.width && !rect.height)) return
-          const top = this.safeTop()
-          const bottom = this.safeBottom()
-          let delta = 0
-          if (rect.top < top) delta = rect.top - top
-          else if (rect.bottom > bottom) delta = rect.bottom - bottom
-          if (!delta) return
-          const port = this.scrollport()
-          try {
-            if (port === document.scrollingElement) window.scrollBy({ top: delta, behavior: 'smooth' })
-            else port.scrollBy({ top: delta, behavior: 'smooth' })
-          } catch {
-            if (port === document.scrollingElement) window.scrollBy(0, delta)
-            else port.scrollTop += delta
+          if (this.disposed) return
+          const finder = this.finder.get()
+          if (finder.query !== query || finder.active !== active) return
+          let range = this.ranges[active]
+          if (!range || !range.startContainer.isConnected || !range.endContainer.isConnected) {
+            this.rescanKeepingActive()
+            range = this.ranges[this.finder.get().active]
           }
+          if (!range || !range.startContainer.isConnected) return
+          const port = this.nearestScrollable(range.startContainer)
+          const box = port.getBoundingClientRect()
+          const isDocument = port === document.scrollingElement
+          const top = (isDocument ? 0 : box.top) + (this.finder.get().open ? 56 : 16)
+          const bottom = (isDocument ? window.innerHeight : box.bottom) - 16
+          const settle = () => {
+            const rect = range.getBoundingClientRect()
+            if (!rect || (!rect.width && !rect.height)) return 0
+            if (rect.top < top) return rect.top - top
+            if (rect.bottom > bottom) return rect.bottom - bottom
+            return 0
+          }
+          const initial = settle()
+          if (!initial) return
+          try {
+            port.scrollBy({ top: initial, behavior: 'smooth' })
+          } catch {
+            port.scrollTop += initial
+          }
+          // A smooth scroll can stall on a scroll-anchored container; verify it
+          // landed and finish instantly when it did not.
+          window.setTimeout(() => {
+            if (this.disposed) return
+            const current = this.finder.get()
+            if (current.query !== query || current.active !== active) return
+            const rest = settle()
+            if (!rest) return
+            try {
+              port.scrollBy({ top: rest, behavior: 'auto' })
+            } catch {
+              port.scrollTop += rest
+            }
+          }, 520)
         })
       }
 
@@ -736,6 +828,42 @@ window.__ModuleLoader__.load({
         if (this.railHandlers) this.railHandlers()
         this.railHandlers = null
         this.rail = null
+      }
+
+      railModel() {
+        return railModelOf(this.rail)
+      }
+
+      /**
+       * Rows for the panel. With the rail model available this is exactly the
+       * rail's own item list (session-outline turns included, so the counts
+       * always agree); otherwise it degrades to the rendered user rows.
+       */
+      panelRows(scope) {
+        const dom = this.collectTurns(scope)
+        const model = this.railModel()
+        if (!model) return dom
+        const prompts = new Map(dom.map((row) => [row.turn, row.text]))
+        const rows = []
+        for (const item of model.items) {
+          if (!item || typeof item.turn !== 'number') continue
+          rows.push({
+            turn: item.turn,
+            text: item.prompt || prompts.get(item.turn) || '',
+            unloaded: !this.turnEls.has(item.turn),
+          })
+        }
+        rows.sort((left, right) => left.turn - right.turn)
+        return rows
+      }
+
+      activeTurnFor(scope, rows, stored) {
+        const model = this.railModel()
+        if (model && model.activeTurn !== null && rows.some((row) => row.turn === model.activeTurn)) {
+          return model.activeTurn
+        }
+        if (stored !== undefined && stored !== null && rows.some((row) => row.turn === stored)) return stored
+        return this.currentTurn(scope, rows)
       }
 
       collectTurns(scope) {
@@ -795,12 +923,12 @@ window.__ModuleLoader__.load({
         clearTimeout(this.closeTimer)
         const scope = this.getScope()
         if (!scope) return
-        const rows = this.collectTurns(scope)
-        if (!rows.length) return
         if (!this.rail) this.attachRail()
+        const rows = this.panelRows(scope)
+        if (!rows.length) return
         this.panel.set({ ...this.panel.get(), rows })
         const geometry = this.panelGeometry()
-        const activeTurn = this.currentTurn(scope, rows)
+        const activeTurn = this.activeTurnFor(scope, rows)
         this.panel.set({ open: true, rows, activeTurn, ...geometry })
         this.applyRailState()
         window.requestAnimationFrame(() => this.scrollActiveIntoView())
@@ -821,16 +949,14 @@ window.__ModuleLoader__.load({
       refreshPanel() {
         const scope = this.getScope()
         if (!scope) return
-        const rows = this.collectTurns(scope)
+        const rows = this.panelRows(scope)
         const panel = this.panel.get()
         if (!rows.length) {
           this.panel.set({ ...panel, open: false, rows })
           this.applyRailState()
           return
         }
-        const activeTurn = panel.activeTurn != null && rows.some((row) => row.turn === panel.activeTurn)
-          ? panel.activeTurn
-          : this.currentTurn(scope, rows)
+        const activeTurn = this.activeTurnFor(scope, rows, panel.activeTurn)
         this.panel.set({ ...panel, open: true, rows, activeTurn, ...this.panelGeometry() })
         this.applyRailState()
       }
@@ -895,14 +1021,35 @@ window.__ModuleLoader__.load({
       }
 
       gotoTurn(turn) {
-        const element = this.turnEls.get(turn)
-        if (!element || !element.isConnected) return
-        try {
-          element.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'smooth' })
-        } catch {
-          element.scrollIntoView()
-        }
         this.setActiveTurn(turn)
+        const model = this.railModel()
+        const item = model ? model.items.find((candidate) => candidate && candidate.turn === turn) : undefined
+        if (model && item !== undefined) {
+          // The host's own navigation: it activates the mark, scrolls the
+          // transcript and pages an unloaded turn in when needed.
+          try {
+            model.onNavigate(item)
+            return
+          } catch {
+            /* fall through to the element-level jump */
+          }
+        }
+        const element = this.turnEls.get(turn)
+        if (element && element.isConnected) this.scrollElementIntoView(element)
+      }
+
+      scrollElementIntoView(element) {
+        const port = this.nearestScrollable(element)
+        const box = element.getBoundingClientRect()
+        const isDocument = port === document.scrollingElement
+        const base = isDocument ? 0 : port.getBoundingClientRect().top
+        const delta = box.top - base - 24
+        if (Math.abs(delta) < 4) return
+        try {
+          port.scrollBy({ top: delta, behavior: 'smooth' })
+        } catch {
+          port.scrollTop += delta
+        }
       }
     }
 
@@ -1060,13 +1207,18 @@ window.__ModuleLoader__.load({
                     key: row.turn,
                     type: 'button',
                     'data-turn': row.turn,
+                    'data-unloaded': row.unloaded ? 'true' : undefined,
                     title: row.text,
                     'aria-current': panel.activeTurn === row.turn ? 'true' : undefined,
                     className: `cp-panel-row${panel.activeTurn === row.turn ? ' is-active' : ''}`,
                     onClick: () => ctrl.gotoTurn(row.turn),
                     onPointerEnter: () => ctrl.setActiveTurn(row.turn),
                   },
-                  h('span', { className: 'cp-panel-text' }, row.text),
+                  h(
+                    'span',
+                    { className: 'cp-panel-text' },
+                    row.text || t('panel.turn').replace('{turn}', String(row.turn)),
+                  ),
                   h('span', { className: 'cp-panel-dash', 'aria-hidden': true }),
                 ),
               ),
