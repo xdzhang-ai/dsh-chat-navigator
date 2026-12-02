@@ -577,15 +577,31 @@ window.__ModuleLoader__.load({
         return document.scrollingElement || document.documentElement
       }
 
+      /**
+       * The band of `port` that actually shows transcript: below the find bar and
+       * above the sticky composer, which lives inside the host scrollport.
+       */
+      bandFor(port) {
+        const isDocument = port === document.scrollingElement
+        const box = port ? port.getBoundingClientRect() : { top: 0, bottom: window.innerHeight }
+        const top = (isDocument ? 0 : box.top) + (this.finder.get().open ? 52 : 16)
+        let bottom = (isDocument ? window.innerHeight : box.bottom) - 16
+        const scope = this.getScope()
+        const scrollport = scope ? scope.closest('[data-conversation-scroll]') : null
+        const seat = (scrollport || document).querySelector('[data-composer-seat]')
+        if (seat && (!scrollport || scrollport.contains(seat))) {
+          const seatTop = seat.getBoundingClientRect().top
+          if (seatTop > top + 80) bottom = Math.min(bottom, seatTop - 12)
+        }
+        return { top, bottom }
+      }
+
       safeTop() {
-        const port = this.scrollport()
-        const base = port === document.scrollingElement ? 0 : port.getBoundingClientRect().top
-        return base + (this.finder.get().open ? 56 : 16)
+        return this.bandFor(this.scrollport()).top
       }
 
       safeBottom() {
-        const port = this.scrollport()
-        return port === document.scrollingElement ? window.innerHeight - 12 : port.getBoundingClientRect().bottom - 16
+        return this.bandFor(this.scrollport()).bottom
       }
 
       pickInitialIndex(ranges) {
@@ -746,40 +762,100 @@ window.__ModuleLoader__.load({
             range = this.ranges[this.finder.get().active]
           }
           if (!range || !range.startContainer.isConnected) return
-          const port = this.nearestScrollable(range.startContainer)
-          const box = port.getBoundingClientRect()
-          const isDocument = port === document.scrollingElement
-          const top = (isDocument ? 0 : box.top) + (this.finder.get().open ? 56 : 16)
-          const bottom = (isDocument ? window.innerHeight : box.bottom) - 16
-          const settle = () => {
-            const rect = range.getBoundingClientRect()
+          const row = range.startContainer.parentElement
+          this.ensureVisible(range, row ? row.closest('[data-chat-flow-kind]') || row : null)
+        })
+      }
+
+      /**
+       * Every element that could scroll `node` into view, most specific first:
+       * the host's marked scrollport, then any scrolling ancestor, then the
+       * document. The find bar and the turn panel must follow whichever one
+       * actually moves the transcript.
+       */
+      scrollCandidates(node) {
+        const list = []
+        const scope = this.getScope()
+        const marked = scope ? scope.closest('[data-conversation-scroll]') : null
+        if (marked && marked.contains(node)) list.push(marked)
+        let element = node instanceof Element ? node : node && node.parentElement
+        for (; element; element = element.parentElement) {
+          if (!(element instanceof HTMLElement) || list.includes(element)) continue
+          const overflow = getComputedStyle(element).overflowY
+          if (!/(auto|scroll|overlay)/.test(overflow)) continue
+          if (element.scrollHeight <= element.clientHeight + 2) continue
+          list.push(element)
+        }
+        const root = document.scrollingElement || document.documentElement
+        if (!list.includes(root)) list.push(root)
+        return list
+      }
+
+      /**
+       * Drive `scrollTop` ourselves, easing toward the live delta every frame.
+       * A single smooth `scrollBy` is not enough here: streaming replies and
+       * scroll anchoring move the target while the animation runs, and the
+       * host may pin the transcript back to the tail.
+       */
+      animateScroll(port, deltaOf, limit = 700) {
+        return new Promise((resolve) => {
+          const startedAt = window.performance.now()
+          const step = (now) => {
+            if (this.disposed) {
+              resolve(false)
+              return
+            }
+            const delta = deltaOf()
+            const done = Math.abs(delta) < 1.5
+            if (done || now - startedAt > limit) {
+              if (!done && Math.abs(delta) < 400) port.scrollTop += delta
+              resolve(done || Math.abs(delta) < 400)
+              return
+            }
+            port.scrollTop += Math.sign(delta) * Math.max(1, Math.abs(delta) * 0.3)
+            window.requestAnimationFrame(step)
+          }
+          window.requestAnimationFrame(step)
+        })
+      }
+
+      /**
+       * Keep `target` (Range or Element) inside the visible band of whichever
+       * ancestor really scrolls it. Falls through candidates when one of them
+       * cannot move.
+       */
+      ensureVisible(target, fallback) {
+        const node = target instanceof Range ? target.startContainer : target
+        const candidates = this.scrollCandidates(node)
+        const seek = (index) => {
+          if (this.disposed) return
+          const port = candidates[index]
+          if (!port) return
+          const deltaOf = () => {
+            // A Range dies with its text node while a reply is still streaming
+            // (each re-scan rebuilds the pool), so fall back to the row element
+            // that holds the match instead of losing the animation halfway.
+            const anchor = target instanceof Range && !target.startContainer.isConnected ? fallback : target
+            if (!anchor) return 0
+            const rect = anchor.getBoundingClientRect()
             if (!rect || (!rect.width && !rect.height)) return 0
+            const band = this.bandFor(port)
+            const top = band.top
+            const bottom = band.bottom
             if (rect.top < top) return rect.top - top
             if (rect.bottom > bottom) return rect.bottom - bottom
             return 0
           }
-          const initial = settle()
-          if (!initial) return
-          try {
-            port.scrollBy({ top: initial, behavior: 'smooth' })
-          } catch {
-            port.scrollTop += initial
-          }
-          // A smooth scroll can stall on a scroll-anchored container; verify it
-          // landed and finish instantly when it did not.
-          window.setTimeout(() => {
-            if (this.disposed) return
-            const current = this.finder.get()
-            if (current.query !== query || current.active !== active) return
-            const rest = settle()
-            if (!rest) return
-            try {
-              port.scrollBy({ top: rest, behavior: 'auto' })
-            } catch {
-              port.scrollTop += rest
-            }
-          }, 520)
-        })
+          this.animateScroll(port, deltaOf).then((settled) => {
+            if (!settled) return
+            window.setTimeout(() => {
+              if (this.disposed) return
+              if (Math.abs(deltaOf()) < 2) return
+              seek(index + 1)
+            }, 80)
+          })
+        }
+        seek(0)
       }
 
       /* -------------------------------------------------------------- */
@@ -1022,33 +1098,23 @@ window.__ModuleLoader__.load({
 
       gotoTurn(turn) {
         this.setActiveTurn(turn)
+        const element = this.turnEls.get(turn)
+        if (element && element.isConnected) {
+          // A loaded turn is right here: scroll it ourselves so the jump keeps
+          // the find bar's easing instead of the host's instant landing.
+          this.ensureVisible(element)
+          return
+        }
+        // A turn only known from the session outline: the host owns paging it
+        // in and landing on it, so ask it to navigate.
         const model = this.railModel()
         const item = model ? model.items.find((candidate) => candidate && candidate.turn === turn) : undefined
-        if (model && item !== undefined) {
-          // The host's own navigation: it activates the mark, scrolls the
-          // transcript and pages an unloaded turn in when needed.
+        if (item !== undefined) {
           try {
             model.onNavigate(item)
-            return
           } catch {
-            /* fall through to the element-level jump */
+            /* ignore: nothing else can reach an unloaded turn */
           }
-        }
-        const element = this.turnEls.get(turn)
-        if (element && element.isConnected) this.scrollElementIntoView(element)
-      }
-
-      scrollElementIntoView(element) {
-        const port = this.nearestScrollable(element)
-        const box = element.getBoundingClientRect()
-        const isDocument = port === document.scrollingElement
-        const base = isDocument ? 0 : port.getBoundingClientRect().top
-        const delta = box.top - base - 24
-        if (Math.abs(delta) < 4) return
-        try {
-          port.scrollBy({ top: delta, behavior: 'smooth' })
-        } catch {
-          port.scrollTop += delta
         }
       }
     }
