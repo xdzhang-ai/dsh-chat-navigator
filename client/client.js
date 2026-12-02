@@ -500,8 +500,26 @@ window.__ModuleLoader__.load({
         if (this.disposed) return
         this.attachRail()
         const finder = this.finder.get()
-        if (finder.open) this.scan(finder.query, false, finder.active)
+        if (finder.open && finder.query) {
+          // Streaming mutates the transcript many times a second; a full walk on
+          // every batch makes Enter and wheel scrolling stutter. Rebuild the
+          // match pool only when the page has been quiet, and only while no
+          // scroll animation is running.
+          if (!this.scrolling && window.performance.now() - this.lastScanAt > 500) this.scheduleScanIdle()
+        }
         if (this.panel.get().open) this.refreshPanel()
+      }
+
+      scheduleScanIdle() {
+        clearTimeout(this.idleScanTimer)
+        const run = () => {
+          this.idleScanTimer = 0
+          if (this.disposed || this.scrolling) return
+          const finder = this.finder.get()
+          if (!finder.open || !finder.query) return
+          this.scan(finder.query, false, finder.active)
+        }
+        this.idleScanTimer = window.setTimeout(run, 260)
       }
 
       /* -------------------------------------------------------------- */
@@ -685,6 +703,7 @@ window.__ModuleLoader__.load({
           this.finder.set({ ...this.finder.get(), total: 0, active: 0, capped: false })
           return
         }
+        this.lastScanAt = window.performance.now()
         const lowerNeedle = needle.toLowerCase()
         const ranges = []
         let total = 0
@@ -701,7 +720,6 @@ window.__ModuleLoader__.load({
               if (parent.closest('[hidden], [aria-hidden="true"], script, style, noscript, .cp-panel, .cp-finder')) {
                 return NodeFilter.FILTER_REJECT
               }
-              if (!parent.getClientRects().length) return NodeFilter.FILTER_REJECT
               return NodeFilter.FILTER_ACCEPT
             },
           })
@@ -738,20 +756,24 @@ window.__ModuleLoader__.load({
           active,
           capped: total > MAX_MATCHES,
         })
-        this.applyHighlights(active)
+        this.applyHighlights(active, true)
         if (preferVisible && ranges.length) this.scrollToActive(active)
       }
 
-      applyHighlights(active) {
+      applyHighlights(active, rebuildAll = false) {
         const css = window.CSS
         if (!css || !css.highlights || typeof window.Highlight !== 'function') return
         try {
           if (!this.ranges.length) {
             css.highlights.delete('cp-find-all')
             css.highlights.delete('cp-find-active')
+            this.highlightedPool = null
             return
           }
-          css.highlights.set('cp-find-all', new window.Highlight(...this.ranges))
+          if (rebuildAll || this.highlightedPool !== this.ranges) {
+            css.highlights.set('cp-find-all', new window.Highlight(...this.ranges))
+            this.highlightedPool = this.ranges
+          }
           const range = this.ranges[active]
           if (range) css.highlights.set('cp-find-active', new window.Highlight(range))
           else css.highlights.delete('cp-find-active')
@@ -818,32 +840,39 @@ window.__ModuleLoader__.load({
        * scroll anchoring move the target while the animation runs, and the
        * host may pin the transcript back to the tail.
        */
-      animateScroll(port, deltaOf, limit = 1600) {
+      animateScroll(port, target, token, limit = 1600) {
+        const isRoot = port === (document.scrollingElement || document.documentElement)
+        const maxTop = isRoot
+          ? Math.max(0, (document.scrollingElement || document.documentElement).scrollHeight - window.innerHeight)
+          : Math.max(0, port.scrollHeight - port.clientHeight)
+        const goal = clamp(Math.round(target), 0, maxTop)
+        let cur = isRoot ? window.scrollY : port.scrollTop
         return new Promise((resolve) => {
           const startedAt = window.performance.now()
           let lastAt = startedAt
-          // Time-based ease so the pace does not depend on the frame rate:
-          // a jump settles in roughly 400–600ms, which reads as a glide
-          // instead of a snap.
-          const tau = 130
+          // Time-based ease, independent of the frame rate. The loop only
+          // writes: measuring the target on every frame forced a synchronous
+          // layout and made both the finder and the panel motion stutter.
+          const tau = 120
           const step = (now) => {
-            if (this.disposed) {
+            if (this.disposed || token !== this.scrollToken) {
               resolve(false)
               return
             }
-            const delta = deltaOf()
             const dt = Math.max(1, now - lastAt)
             lastAt = now
+            const delta = goal - cur
             if (Math.abs(delta) < 1.5) {
               resolve(true)
               return
             }
             if (now - startedAt > limit) {
-              if (Math.abs(delta) < 60) port.scrollTop += delta
               resolve(Math.abs(delta) < 60)
               return
             }
-            port.scrollTop += delta * (1 - Math.exp(-dt / tau))
+            cur += delta * (1 - Math.exp(-dt / tau))
+            if (isRoot) window.scrollTo(0, cur)
+            else port.scrollTop = cur
             window.requestAnimationFrame(step)
           }
           window.requestAnimationFrame(step)
@@ -858,32 +887,38 @@ window.__ModuleLoader__.load({
       ensureVisible(target, fallback, align = 'band') {
         const node = target instanceof Range ? target.startContainer : target
         const candidates = this.scrollCandidates(node)
+        const token = (this.scrollToken = (this.scrollToken || 0) + 1)
+        this.scrolling = true
+        const finish = () => {
+          if (token === this.scrollToken) this.scrolling = false
+        }
         const seek = (index) => {
-          if (this.disposed) return
+          if (this.disposed || token !== this.scrollToken) return finish()
           const port = candidates[index]
-          if (!port) return
-          const deltaOf = () => {
-            // A Range dies with its text node while a reply is still streaming
-            // (each re-scan rebuilds the pool), so fall back to the row element
-            // that holds the match instead of losing the animation halfway.
-            const anchor = target instanceof Range && !target.startContainer.isConnected ? fallback : target
-            if (!anchor) return 0
-            const rect = anchor.getBoundingClientRect()
-            if (!rect || (!rect.width && !rect.height)) return 0
-            const band = this.bandFor(port)
-            const top = band.top
-            const bottom = band.bottom
-            if (align === 'top') return rect.top - (band.top + 8)
-            if (rect.top < top) return rect.top - top
-            if (rect.bottom > bottom) return rect.bottom - bottom
-            return 0
-          }
-          this.animateScroll(port, deltaOf).then((settled) => {
-            if (!settled) return
+          if (!port) return finish()
+          const anchor = target instanceof Range && !target.startContainer.isConnected ? fallback : target
+          if (!anchor) return finish()
+          const rect = anchor.getBoundingClientRect()
+          if (!rect || (!rect.width && !rect.height)) return finish()
+          const band = this.bandFor(port)
+          let delta = 0
+          if (align === 'top') delta = rect.top - (band.top + 8)
+          else if (rect.top < band.top) delta = rect.top - band.top
+          else if (rect.bottom > band.bottom) delta = rect.bottom - band.bottom
+          if (Math.abs(delta) < 2) return finish()
+          const isRoot = port === (document.scrollingElement || document.documentElement)
+          const before = isRoot ? window.scrollY : port.scrollTop
+          this.animateScroll(port, before + delta, token).then((settled) => {
+            if (token !== this.scrollToken) return
+            const after = isRoot ? window.scrollY : port.scrollTop
+            const moved = Math.abs(after - before) > 2
+            if (!settled && !moved && Math.abs(delta) > 220) return seek(index + 1)
+            if (!settled) return finish()
             window.setTimeout(() => {
-              if (this.disposed) return
-              if (Math.abs(deltaOf()) < 2) return
-              seek(index + 1)
+              if (this.disposed || token !== this.scrollToken) return
+              const now = isRoot ? window.scrollY : port.scrollTop
+              if (Math.abs(now - (before + delta)) < 2) finish()
+              else seek(index)
             }, 80)
           })
         }
