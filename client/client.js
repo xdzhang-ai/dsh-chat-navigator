@@ -440,7 +440,12 @@ window.__ModuleLoader__.load({
 
         // Any deliberate gesture means the reader owns the viewport: the arrival
         // watchdog must never fight them for it.
-        this.onGesture = () => {
+        // The reader owning the viewport is what the arrival guard yields to.
+        // Pressing our own find bar buttons is navigation, not reading, so it
+        // must not silence the guard for the next second.
+        this.onGesture = (event) => {
+          const node = event.target instanceof Element ? event.target : null
+          if (node && node.closest('.cp-finder, .cp-panel')) return
           this.gestureAt = window.performance.now()
         }
         for (const type of ['wheel', 'pointerdown', 'touchstart']) {
@@ -1029,7 +1034,13 @@ window.__ModuleLoader__.load({
           const band = this.bandFor(port)
           const delta = moveBy(port, anchor, band)
           if (delta === null) return finish()
-          if (Math.abs(delta) < 2) return finish()
+          // Already there: still keep the guard alive, because the host can
+          // restore its own anchor a moment later and would otherwise move a
+          // viewport nobody is watching.
+          if (Math.abs(delta) < 2) {
+            this.watchArrival(port, anchor, token)
+            return finish()
+          }
           const isRoot = port === (document.scrollingElement || document.documentElement)
           const before = isRoot ? window.scrollY : port.scrollTop
           this.animateScroll(port, before + delta, token).then((settled) => {
@@ -1085,13 +1096,13 @@ window.__ModuleLoader__.load({
             }
             target = this.ranges[this.finder.get().active]
             if (!target || !nodeOf(target) || !nodeOf(target).isConnected) {
-              window.setTimeout(tick, 200)
+              window.setTimeout(tick, 140)
               return
             }
           }
           const rect = target.getBoundingClientRect()
           if (!rect || (!rect.width && !rect.height)) {
-            window.setTimeout(tick, 200)
+            window.setTimeout(tick, 140)
             return
           }
           const band = this.bandFor(port)
@@ -1103,9 +1114,9 @@ window.__ModuleLoader__.load({
             if (isRoot) window.scrollTo(0, before + want)
             else port.scrollTop = before + want
           }
-          window.setTimeout(tick, 200)
+          window.setTimeout(tick, 140)
         }
-        window.setTimeout(tick, 240)
+        window.setTimeout(tick, 200)
       }
 
       /* -------------------------------------------------------------- */
@@ -1347,6 +1358,10 @@ window.__ModuleLoader__.load({
       }
 
       gotoTurn(turn) {
+        // A new navigation supersedes whatever the previous one was guarding:
+        // the arrival watchdog belongs to one jump and must not drag the page
+        // back after the reader has chosen another turn.
+        this.scrollToken = (this.scrollToken || 0) + 1
         this.setActiveTurn(turn)
         const element = this.turnEls.get(turn)
         if (element && element.isConnected) {
