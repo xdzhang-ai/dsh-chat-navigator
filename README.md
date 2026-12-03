@@ -59,6 +59,7 @@ dsh-chat-navigator/
 ├── client/client.js      # 全部逻辑与样式（单文件，手写 bundle）
 ├── locale/{en,zh}.json   # 插件列表标题 / 描述 / 详情文档
 ├── docs/{DETAIL.md,DETAIL.zh.md,preview.svg,screenshots}
+├── assets/{icon-180,icon-512}.png   # 市场卡片图标
 ├── icon.svg
 └── README.md
 ```
