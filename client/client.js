@@ -22,7 +22,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     const NS = 'dsh-chat-polish'
-    const BUILD_VERSION = '0.2.28'
+    const BUILD_VERSION = '0.2.29'
   const MAX_MATCHES = 2000
 
     const EN = {
@@ -1176,7 +1176,11 @@ window.__ModuleLoader__.load({
        */
       retryLanding(turn) {
         window.clearTimeout(this.landRetry)
+        const port = this.scrollport()
+        const started = Date.now()
         let tries = 0
+        let lastTop = port ? port.scrollTop : null
+        let quiet = 0
         const tick = () => {
           if (this.disposed) return
           const element = this.rowOf(turn)
@@ -1188,16 +1192,26 @@ window.__ModuleLoader__.load({
               this.unpinRailJump()
               return
             }
-            // Give the host a couple of beats to land it; then finish ourselves.
-            tries += 1
-            if (tries >= 2) {
-              this.ensureVisible(element, null, 'top')
-              return
+            // The host's rail navigation rides a smooth scroll for up to a
+            // second and a half. Writing `scrollTop` while it runs makes the
+            // browser re-ease from the current offset, which reads as a hitch
+            // mid-ride, so only judge the landing after two quiet beats.
+            const top = port ? port.scrollTop : 0
+            if (lastTop !== null && Math.abs(top - lastTop) > 0.5) quiet = 0
+            else quiet += 1
+            lastTop = top
+            if (quiet >= 2) {
+              tries += 1
+              if (tries >= 2) {
+                this.ensureVisible(element, null, 'top')
+                return
+              }
             }
           } else {
             tries += 1
             if (tries >= 10) return
           }
+          if (Date.now() - started > 6000) return
           this.landRetry = window.setTimeout(tick, 200)
         }
         this.landRetry = window.setTimeout(tick, 240)
@@ -1696,19 +1710,24 @@ window.__ModuleLoader__.load({
       }
       performJump(turn) {
         this.setActiveTurn(turn)
-        // A turn that is not mounted yet has to be paged in first; making that
-        // jump smooth races the host's load-then-land path and can drop the
-        // landing, so only mounted targets get the glide.
-        if (this.rowOf(turn)) this.glide(this.scrollport())
-        // Prefer the host's own navigation: it is the path the native rail
-        // marks use, so the host keeps its scroll observation and the rail's
-        // active marker in sync. Our own scrolling silently desynced them.
+        // A mounted turn we can drive ourselves. The host's own rail
+        // navigation re-renders its scroll observation while the smooth ride
+        // is still running, and that dropped frame is visible as a hitch
+        // mid-flight; our own smooth write plus the pinned rail tick gives the
+        // same landing without it.
+        const mounted = this.rowOf(turn)
+        if (mounted) {
+          this.pinRailJump(this.railButtonFor(turn), turn)
+          this.glide(this.scrollport())
+          this.ensureVisible(mounted, null, 'top')
+          this.retryLanding(turn)
+          return
+        }
+        // A turn known only from the outline cannot be scrolled to before the
+        // host pages it in: let the host load it and land.
         const model = this.railModel()
         const item = model ? model.items.find((candidate) => candidate && candidate.turn === turn) : undefined
         if (item !== undefined) {
-          // Click the host's own mark for this turn when it is rendered: that
-          // runs the exact handler the native short bar uses, so its own
-          // navigation, landing and rail highlight all stay in charge.
           const index = model.items.indexOf(item)
           const mark = index >= 0 && this.rail ? this.rail.querySelector(`button[data-index="${index}"]`) : null
           if (mark) {
@@ -1726,6 +1745,7 @@ window.__ModuleLoader__.load({
             /* fall through to the mark or our own scroll */
           }
         }
+
         const button = this.railButtonFor(turn)
         if (button) {
           this.pinRailJump(button, turn)
