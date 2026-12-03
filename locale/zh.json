@@ -1,6 +1,6 @@
 {
   "meta": {
-    "title": "对话界面优化",
+    "title": "对话导航",
     "description": "Cmd/Ctrl+F 在对话内查找并高亮关键词，鼠标悬停轮次横杠即可浏览并跳转到历史问题。",
     "detail": "docs/DETAIL.zh.md"
   }
