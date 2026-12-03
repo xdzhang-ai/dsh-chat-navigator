@@ -15,14 +15,14 @@
  * is imported and no Host code is required.
  */
 window.__ModuleLoader__.load({
-  id: '@local/dsh-chat-navigator',
+  id: 'dsh-chat-navigator',
   factory(require) {
     const React = require('react')
     const { useEffect, useRef, useSyncExternalStore } = React
     const h = React.createElement
 
     const NS = 'dsh-chat-navigator'
-    const BUILD_VERSION = '0.3.0'
+const BUILD_VERSION = '0.3.1'
   const MAX_MATCHES = 2000
 
     const EN = {

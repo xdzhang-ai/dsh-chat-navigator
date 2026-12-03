@@ -35,20 +35,18 @@ DeepSeek Harness 对话界面的两个导航能力：**`⌘F` 全文查找**，�
 | --- | --- |
 | ![](docs/screenshots/finder-dark.png) | ![](docs/screenshots/panel-dark.png) |
 
-| 对话内查找（亮色） | 轮次历史浮层（亮色） |
-| --- | --- |
-| ![](docs/screenshots/finder-light.png) | ![](docs/screenshots/panel-light.png) |
-
 ## 安装
 
+在插件市场（[dsh-market](https://github.com/dsh-market/dsh-market)）搜「对话导航」一键安装，或直接：
+
 ```bash
-dsh plugin --profile desktop install /Users/winter/zxd/projects/dsh/plugin/dsh-chat-navigator
+dsh plugin --profile desktop add github:xdzhang-ai/dsh-chat-navigator#v0.3.1
 ```
 
 安装后重启会话界面（或刷新页面）生效。卸载：
 
 ```bash
-dsh plugin --profile desktop remove @local/dsh-chat-navigator
+dsh plugin --profile desktop remove dsh-chat-navigator
 ```
 
 ## 目录

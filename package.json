@@ -1,6 +1,6 @@
 {
-  "name": "@local/dsh-chat-navigator",
-  "version": "0.3.0",
+  "name": "dsh-chat-navigator",
+  "version": "0.3.1",
   "private": true,
   "type": "module",
   "description": "In-conversation find bar (Cmd/Ctrl+F) and hoverable turn-history panel for DeepSeek Harness.",
