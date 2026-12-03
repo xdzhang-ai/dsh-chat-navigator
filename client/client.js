@@ -22,7 +22,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     const NS = 'dsh-chat-polish'
-    const BUILD_VERSION = '0.2.27'
+    const BUILD_VERSION = '0.2.28'
   const MAX_MATCHES = 2000
 
     const EN = {
@@ -447,6 +447,7 @@ window.__ModuleLoader__.load({
         this.cpGuards = []
         this.selfWriting = false
         this.hostWriteSince = 0
+        this.panelPin = null
       }
 
       /* -------------------------------------------------------------- */
@@ -507,6 +508,9 @@ window.__ModuleLoader__.load({
           this.cancelRewind()
           // And it takes the rail tick back from a jump the user interrupted.
           this.unpinRailJump()
+          // The panel keeps the navigated turn highlighted only until the reader
+          // takes the viewport back themselves.
+          this.panelPin = null
           this.gestureAt = window.performance.now()
         }
         for (const type of ['wheel', 'pointerdown', 'touchstart']) {
@@ -516,6 +520,8 @@ window.__ModuleLoader__.load({
         // the find bar (Enter, Escape) must not count.
         this.onScrollKey = (event) => {
           if (!/^(PageUp|PageDown|ArrowUp|ArrowDown|Home|End| )$/.test(event.key)) return
+          this.panelPin = null
+          this.unpinRailJump()
           this.gestureAt = window.performance.now()
         }
         window.addEventListener('keydown', this.onScrollKey, true)
@@ -801,6 +807,8 @@ window.__ModuleLoader__.load({
           return
         }
         this.cancelRewind()
+        // The finder takes the highlight over from a panel jump.
+        this.panelPin = null
         // Resolve where we are by identity, not by index: a page loaded above us
         // inserts matches at the front, so the old index would point somewhere
         // else and the next Enter would restart from the wrong place.
@@ -1424,6 +1432,15 @@ window.__ModuleLoader__.load({
         this.rail = rail
         if (!rail) return
         rail.setAttribute('data-cp-rail', '')
+        // The host can swap the rail element while re-rendering; keep the
+        // settled jump pin watching whichever element currently is the rail.
+        if (this.railPinIndex !== null && this.railPinIndex !== undefined) {
+          if (this.railPinObserver) {
+            this.railPinObserver.disconnect()
+            this.railPinObserver = null
+          }
+          this.settleRailPin(this.railPinIndex)
+        }
         const focusIn = () => this.openPanel()
         rail.addEventListener('focusin', focusIn)
         const enter = () => {
@@ -1488,6 +1505,13 @@ window.__ModuleLoader__.load({
       }
 
       activeTurnFor(scope, rows, stored) {
+        // A jump the plugin just made owns the highlight until the reader
+        // scrolls: the host samples the visible turn on a 500ms clock and the
+        // landing can leave the destination row below its reading line, so
+        // following the host here would highlight the previous turn.
+        if (this.panelPin !== null && this.panelPin !== undefined && rows.some((row) => row.turn === this.panelPin)) {
+          return this.panelPin
+        }
         const model = this.railModel()
         if (model && model.activeTurn !== null && rows.some((row) => row.turn === model.activeTurn)) {
           return model.activeTurn
@@ -1662,6 +1686,7 @@ window.__ModuleLoader__.load({
         // the arrival watchdog belongs to one jump and must not drag the page
         // back after the reader has chosen another turn.
         this.unpinRailJump()
+        this.panelPin = turn
         this.scrollToken = (this.scrollToken || 0) + 1
         this.corrections = 0
         // If the host is mid-paging it is writing the scroll position every
@@ -1753,7 +1778,7 @@ window.__ModuleLoader__.load({
             if (rect && rect.height > 0) {
               const band = this.bandFor(this.scrollport())
               if (rect.top >= band.top - 4 && rect.top <= band.top + 40) {
-                this.unpinRailJump()
+                this.settleRailPin(index)
                 return
               }
             }
@@ -1767,10 +1792,48 @@ window.__ModuleLoader__.load({
         this.railJumpTimer = window.setTimeout(tick, 120)
       }
 
+      /**
+       * The ride is over but the destination stays highlighted: the host's own
+       * reading line can still call the previous turn current (the destination
+       * row sits below it when the page cannot scroll further), so handing the
+       * tick back immediately would light up the turn above the one the reader
+       * picked. Keep the mask and re-apply it if the host rebuilds the marks,
+       * until the reader scrolls or picks another turn.
+       */
+      settleRailPin(index) {
+        window.clearTimeout(this.railJumpTimer)
+        this.railJumpTimer = null
+        this.railPinIndex = index
+        this.reassertRailPin()
+        if (this.railPinObserver || !this.rail) return
+        this.railPinObserver = new MutationObserver(() => this.reassertRailPin())
+        this.railPinObserver.observe(this.rail, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ['class', 'aria-current'],
+        })
+      }
+
+      reassertRailPin() {
+        const rail = this.rail
+        const index = this.railPinIndex
+        if (!rail || index === null || index === undefined) return
+        if (!rail.hasAttribute('data-cp-travel')) rail.setAttribute('data-cp-travel', '')
+        if (rail.querySelector('button[data-cp-target]')) return
+        const mark = rail.querySelector(`button[data-index="${index}"]`)
+        if (mark) mark.setAttribute('data-cp-target', '')
+      }
+
       unpinRailJump() {
         window.clearTimeout(this.railJumpTimer)
         this.railJumpTimer = null
         this.railJumpToken = (this.railJumpToken || 0) + 1
+        if (this.railPinObserver) {
+          this.railPinObserver.disconnect()
+          this.railPinObserver = null
+        }
+        this.railPinIndex = null
         if (!this.rail) return
         this.rail.removeAttribute('data-cp-travel')
         const target = this.rail.querySelector('button[data-cp-target]')
