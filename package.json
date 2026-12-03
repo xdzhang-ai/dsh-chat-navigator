@@ -1,6 +1,6 @@
 {
   "name": "@local/dsh-chat-polish",
-  "version": "0.2.22",
+  "version": "0.2.24",
   "private": true,
   "type": "module",
   "description": "In-conversation find bar (Cmd/Ctrl+F) and hoverable turn-history panel for DeepSeek Harness.",

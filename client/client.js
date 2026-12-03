@@ -22,7 +22,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     const NS = 'dsh-chat-polish'
-    const BUILD_VERSION = '0.2.22'
+    const BUILD_VERSION = '0.2.24'
   const MAX_MATCHES = 2000
 
     const EN = {
@@ -130,6 +130,18 @@ window.__ModuleLoader__.load({
         opacity: 0.35;
         cursor: default;
       }
+      /* A scoped window of native smooth scrolling: the host keeps writing the
+         position, the browser animates the movement, and the host stays the
+         only owner of the scroll state. */
+      .cp-glide {
+        scroll-behavior: smooth !important;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        .cp-glide {
+          scroll-behavior: auto !important;
+        }
+      }
+
       .cp-panel {
         position: fixed;
         -webkit-app-region: no-drag;
@@ -451,6 +463,9 @@ window.__ModuleLoader__.load({
         // Pressing our own find bar buttons is navigation, not reading, so it
         // must not silence the guard for the next second.
         this.onGesture = (event) => {
+          // Our own reader-intent announcement is synthetic; it must not count
+          // as the reader taking the viewport back.
+          if (!event.isTrusted) return
           const node = event.target instanceof Element ? event.target : null
           if (node && node.closest('.cp-finder, .cp-panel')) return
           this.gestureAt = window.performance.now()
@@ -570,7 +585,7 @@ window.__ModuleLoader__.load({
           }
           const finder = this.finder.get()
           if (!finder.open || !finder.query) return
-          this.scan(finder.query, false, finder.active)
+          this.scan(finder.query, false, this.activeIdentity() ?? finder.active)
         }
         this.idleScanTimer = window.setTimeout(run, 220)
       }
@@ -735,14 +750,49 @@ window.__ModuleLoader__.load({
       }
 
       next(step) {
-        if (!this.poolLive()) this.rescanKeepingActive()
+        // Resolve where we are by identity, not by index: a page loaded above us
+        // inserts matches at the front, so the old index would point somewhere
+        // else and the next Enter would restart from the wrong place.
+        const identity = this.activeIdentity()
+        const live0 = this.poolLive()
+        if (!live0 || identity === null) this.rescanKeepingActive(identity)
         const finder = this.finder.get()
         const length = this.ranges.length
         if (!length) return
-        const active = wrapIndex(finder.active + step, length)
+        const exact = this.indexOfIdentity(identity)
+        const from = exact >= 0 ? exact : clamp(finder.active, 0, length - 1)
+        const active = wrapIndex(from + step, length)
         this.finder.set({ ...finder, active })
         this.applyHighlights(active)
         this.scrollToActive(active)
+      }
+
+      /** What the user is standing on right now, independent of its index. */
+      activeIdentity() {
+        const finder = this.finder.get()
+        const range = this.ranges[clamp(finder.active, 0, this.ranges.length - 1)]
+        if (!range || range.startContainer.nodeType !== 3 || !range.startContainer.isConnected) return null
+        const turn = this.hitTurns ? this.hitTurns[clamp(finder.active, 0, this.hitTurns.length - 1)] : null
+        return { node: range.startContainer, start: range.startOffset, end: range.endOffset, turn }
+      }
+
+      /** Index of that identity in the current pool; falls back to its row. */
+      indexOfIdentity(identity) {
+        if (!identity) return -1
+        const exact = this.ranges.findIndex(
+          (range) => range.startContainer === identity.node && range.startOffset === identity.start && range.endOffset === identity.end,
+        )
+        if (exact >= 0) return exact
+        if (identity.turn === null || identity.turn === undefined || !this.hitTurns) return -1
+        const inRow = []
+        for (let i = 0; i < this.hitTurns.length; i += 1) {
+          if (this.hitTurns[i] === identity.turn) inRow.push(i)
+        }
+        if (!inRow.length) return -1
+        // The row survived but its text nodes were rebuilt: stand on the hit of
+        // that row nearest to where the reader was, never on a distant one.
+        const current = clamp(this.finder.get().active, 0, this.ranges.length - 1)
+        return inRow.reduce((best, i) => (Math.abs(i - current) < Math.abs(best - current) ? i : best), inRow[0])
       }
 
       /**
@@ -780,10 +830,10 @@ window.__ModuleLoader__.load({
        * Rebuild the match pool without moving the viewport, keeping the active
        * index when it still exists.
        */
-      rescanKeepingActive() {
+      rescanKeepingActive(identity = this.activeIdentity()) {
         const finder = this.finder.get()
         if (!finder.open || !finder.query) return
-        this.scan(finder.query, false, finder.active)
+        this.scan(finder.query, false, identity ?? finder.active)
       }
 
       /** False once streaming or a re-render replaced the nodes the pool points into. */
@@ -791,9 +841,11 @@ window.__ModuleLoader__.load({
         const ranges = this.ranges
         if (!ranges.length) return true
         const active = clamp(this.finder.get().active, 0, ranges.length - 1)
-        return [ranges[0], ranges[ranges.length - 1], ranges[active]].every(
-          (range) => range === undefined || (range.startContainer.isConnected && range.endContainer.isConnected),
-        )
+        // A range whose boundary points were removed collapses onto an element
+        // (text nodes have nodeType 3), so that is the reliable staleness mark.
+        const live = (range) =>
+          range === undefined || (range.startContainer.nodeType === 3 && range.startContainer.isConnected)
+        return [ranges[0], ranges[ranges.length - 1], ranges[active]].every(live)
       }
 
       scan(query, preferVisible, keepActive) {
@@ -874,11 +926,16 @@ window.__ModuleLoader__.load({
         this.ranges = ranges
         this.hitTurns = rowTurns
         const finder = this.finder.get()
-        const active = ranges.length
-          ? preferVisible
-            ? this.pickInitialIndex(ranges)
-            : clamp(keepActive ?? finder.active, 0, ranges.length - 1)
-          : 0
+        const savedIdentity = keepActive && typeof keepActive === 'object' ? keepActive : null
+        let active = 0
+        if (ranges.length) {
+          if (preferVisible) active = this.pickInitialIndex(ranges)
+          else if (savedIdentity) {
+            this.hitTurns = rowTurns.slice(0, ranges.length)
+            const found = this.indexOfIdentity(savedIdentity)
+            active = found >= 0 ? found : clamp(typeof keepActive === 'number' ? keepActive : finder.active, 0, ranges.length - 1)
+          } else active = clamp(keepActive ?? finder.active, 0, ranges.length - 1)
+        }
         this.finder.set({
           ...finder,
           total: Math.min(total, MAX_MATCHES),
@@ -1026,6 +1083,124 @@ window.__ModuleLoader__.load({
        * ancestor really scrolls it. Falls through candidates when one of them
        * cannot move.
        */
+      /**
+       * Let the browser animate the next scroller write for a short window.
+       * The host still owns the value: it writes, the browser smooths, and the
+       * host's scroll listener updates the rail as usual.
+       */
+      glide(port) {
+        if (!port) return
+        const element = port === (document.scrollingElement || document.documentElement) ? document.documentElement : port
+        element.classList.add('cp-glide')
+        window.clearTimeout(this.glideTimer)
+        this.glideTimer = window.setTimeout(() => element.classList.remove('cp-glide'), 900)
+      }
+
+      /** The host transcript's scrollport, the one that holds its paging anchor. */
+      hostedPort(port) {
+        return port instanceof HTMLElement && port.hasAttribute('data-conversation-scroll') ? port : null
+      }
+
+      /**
+       * Announce a reader move on the host transcript before we scroll it.
+       *
+       * After it pages in earlier turns the host keeps the loaded anchor and
+       * re-applies that offset on its next content commit. It only releases
+       * the anchor when its own `wheel` intent listener fires, so a bare
+       * scrolling write is written back a few milliseconds later — the count
+       * moves on while the page stays where it is. A zero-delta wheel is the
+       * same intent the reader would produce by hand.
+       */
+      releaseAnchor(port) {
+        const hosted = this.hostedPort(port)
+        if (!hosted || typeof WheelEvent !== 'function') return
+        hosted.dispatchEvent(new WheelEvent('wheel', { deltaX: 0, deltaY: 0, bubbles: true, cancelable: true }))
+      }
+
+      /**
+       * Hold the active match inside the band until the transcript settles.
+       *
+       * The host keeps moving the viewport after we land: it restores a paging
+       * anchor, it inserts the earlier turns that paging just loaded (which
+       * shifts every rect below the insertion point), and it trims the mounted
+       * window. Re-read the live range on every tick instead of trusting the
+       * offset we wrote, and re-assert only while the match is really out of
+       * sight. A real reader gesture ends the guard immediately; so does
+       * closing the find bar or a new navigation.
+       */
+      guardLanding(port, align) {
+        const hosted = this.hostedPort(port)
+        if (!hosted) return
+        const token = (this.landToken = (this.landToken || 0) + 1)
+        const startedAt = window.performance.now()
+        const deadline = startedAt + 4000
+        let quiet = 0
+        let lastRescan = 0
+        const tick = () => {
+          if (this.disposed || token !== this.landToken) return
+          if (!this.finder.get().open) return
+          // A reader gesture at any point in the last second owns the viewport.
+          if (this.gestureAt && window.performance.now() - this.gestureAt < 900) return
+          if (window.performance.now() > deadline) return
+          // Let our own smooth landing finish; correcting mid-animation would
+          // read a rect that is still travelling and cut the glide short.
+          if (Date.now() - (this.glideAt || 0) < 520) {
+            this.landTimer = window.setTimeout(tick, 200)
+            return
+          }
+          let range = this.ranges[this.finder.get().active]
+          let node = range && range.startContainer
+          if (!node || !node.isConnected) {
+            // Paging can replace the rows holding the match: find it again.
+            if (window.performance.now() - lastRescan > 400) {
+              lastRescan = window.performance.now()
+              this.rescanKeepingActive()
+            }
+            range = this.ranges[this.finder.get().active]
+            node = range && range.startContainer
+            if (!node || !node.isConnected) {
+              this.landTimer = window.setTimeout(tick, 240)
+              return
+            }
+          }
+          const rect = range.getBoundingClientRect()
+          if (!rect || (!rect.width && !rect.height)) {
+            this.landTimer = window.setTimeout(tick, 240)
+            return
+          }
+          const band = this.bandFor(hosted)
+          let delta = 0
+          if (align === 'top') {
+            if (rect.top < band.top - 12) delta = rect.top - (band.top + 8)
+          } else if (rect.top < band.top - 12) {
+            delta = rect.top - (band.top + 8)
+          } else if (rect.bottom > band.bottom + 12) {
+            delta = rect.bottom - (band.bottom - 8)
+          }
+          if (Math.abs(delta) < 1) {
+            quiet += 1
+            if (quiet >= 2) return
+            this.landTimer = window.setTimeout(tick, 240)
+            return
+          }
+          quiet = 0
+          const maxTop = Math.max(0, hosted.scrollHeight - hosted.clientHeight)
+          const top = clamp(Math.round(hosted.scrollTop + delta), 0, maxTop)
+          this.releaseAnchor(hosted)
+          hosted.style.setProperty('scroll-behavior', 'auto', 'important')
+          this.selfWriting = true
+          try {
+            hosted.scrollTop = top
+          } finally {
+            this.selfWriting = false
+            hosted.style.removeProperty('scroll-behavior')
+          }
+          this.landTimer = window.setTimeout(tick, 240)
+        }
+        window.clearTimeout(this.landTimer)
+        this.landTimer = window.setTimeout(tick, 420)
+      }
+
       ensureVisible(target, fallback, align = 'band') {
         const node = target instanceof Range ? target.startContainer : target
         const live = node instanceof Node && node.isConnected
@@ -1037,6 +1212,7 @@ window.__ModuleLoader__.load({
         const port = this.scrollCandidates(live ? node : fallback)[0]
         if (!port) return
         const isRoot = port === (document.scrollingElement || document.documentElement)
+        this.guardLanding(port, align)
         const band = this.bandFor(port)
         let delta = 0
         if (align === 'top') delta = rect.top - (band.top + 8)
@@ -1048,12 +1224,25 @@ window.__ModuleLoader__.load({
           ? Math.max(0, (document.scrollingElement || document.documentElement).scrollHeight - window.innerHeight)
           : Math.max(0, port.scrollHeight - port.clientHeight)
         const top = clamp(Math.round(cur + delta), 0, maxTop)
+        const rapid = this.glidePort === port && Date.now() - (this.glideAt || 0) < 320
+        const element = isRoot ? document.documentElement : port
+        this.releaseAnchor(port)
+        if (rapid) {
+          // Rapid stepping (Enter held down): land immediately so the view keeps
+          // up; the missed smooth start is not visible at this speed anyway.
+          element.style.setProperty('scroll-behavior', 'auto', 'important')
+        } else {
+          this.glide(port)
+        }
+        this.glidePort = port
+        this.glideAt = Date.now()
         this.selfWriting = true
         try {
           if (isRoot) window.scrollTo(0, top)
           else port.scrollTop = top
         } finally {
           this.selfWriting = false
+          if (rapid) element.style.removeProperty('scroll-behavior')
         }
       }
 
@@ -1332,6 +1521,7 @@ window.__ModuleLoader__.load({
       }
       performJump(turn) {
         this.setActiveTurn(turn)
+        this.glide(this.scrollport())
         // Prefer the host's own navigation: it is the path the native rail
         // marks use, so the host keeps its scroll observation and the rail's
         // active marker in sync. Our own scrolling silently desynced them.
@@ -1380,23 +1570,7 @@ window.__ModuleLoader__.load({
        * document. The find bar and the turn panel must follow whichever one
        * actually moves the transcript.
        */
-      scrollCandidates(node) {
-        const list = []
-        const scope = this.getScope()
-        const marked = scope ? scope.closest('[data-conversation-scroll]') : null
-        if (marked && marked.contains(node)) list.push(marked)
-        let element = node instanceof Element ? node : node && node.parentElement
-        for (; element; element = element.parentElement) {
-          if (!(element instanceof HTMLElement) || list.includes(element)) continue
-          const overflow = getComputedStyle(element).overflowY
-          if (!/(auto|scroll|overlay)/.test(overflow)) continue
-          if (element.scrollHeight <= element.clientHeight + 2) continue
-          list.push(element)
-        }
-        const root = document.scrollingElement || document.documentElement
-        if (!list.includes(root)) list.push(root)
-        return list
-      }
+
 
       /**
        * Drive `scrollTop` ourselves, easing toward the live delta every frame.
@@ -1411,105 +1585,19 @@ window.__ModuleLoader__.load({
        * ancestor really scrolls it. Falls through candidates when one of them
        * cannot move.
        */
-      ensureVisible(target, fallback, align = 'band') {
-        const node = target instanceof Range ? target.startContainer : target
-        const live = node instanceof Node && node.isConnected
-        let rect = live ? target.getBoundingClientRect() : null
-        if ((!rect || (!rect.height && !rect.width)) && fallback instanceof Element && fallback.isConnected) {
-          rect = fallback.getBoundingClientRect()
-        }
-        if (!rect || (!rect.height && !rect.width)) return
-        const port = this.scrollCandidates(live ? node : fallback)[0]
-        if (!port) return
-        const isRoot = port === (document.scrollingElement || document.documentElement)
-        const band = this.bandFor(port)
-        let delta = 0
-        if (align === 'top') delta = rect.top - (band.top + 8)
-        else if (rect.top < band.top) delta = rect.top - (band.top + 8)
-        else if (rect.bottom > band.bottom) delta = rect.bottom - (band.bottom - 8)
-        if (Math.abs(delta) < 1) return
-        const cur = isRoot ? window.scrollY : port.scrollTop
-        const maxTop = isRoot
-          ? Math.max(0, (document.scrollingElement || document.documentElement).scrollHeight - window.innerHeight)
-          : Math.max(0, port.scrollHeight - port.clientHeight)
-        const top = clamp(Math.round(cur + delta), 0, maxTop)
-        this.selfWriting = true
-        try {
-          if (isRoot) window.scrollTo(0, top)
-          else port.scrollTop = top
-        } finally {
-          this.selfWriting = false
-        }
-      }
 
-      writeScroll(port, delta, tag = 'self') {
-        const isRoot = port === (document.scrollingElement || document.documentElement)
-        const before = isRoot ? window.scrollY : port.scrollTop
-        this.noteWrite(before + delta, tag)
-        this.selfWriting = true
-        try {
-          if (isRoot) window.scrollTo(0, before + delta)
-          else port.scrollTop = before + delta
-        } finally {
-          this.selfWriting = false
-        this.hostWriteSince = 0
-        }
-      }
-      noteWrite(value, tag) {
-        this.cpWrites.push([Math.round(window.performance.now() - (this.traceStart || 0)), Math.round(value), tag])
-        if (this.cpWrites.length > 60) this.cpWrites.shift()
-      }
+
+
+
       /* -------------------------------------------------------------- */
       /* turn rail + history panel                                       */
       /* -------------------------------------------------------------- */
 
-      attachRail() {
-        const scope = this.getScope()
-        const rail = this.findRail(scope)
-        if (rail === this.rail) return
-        this.detachRail()
-        this.rail = rail
-        if (!rail) return
-        rail.setAttribute('data-cp-rail', '')
-        const focusIn = () => this.openPanel()
-        rail.addEventListener('focusin', focusIn)
-        const enter = () => {
-          this.hoverSources.add('rail')
-          this.openPanel()
-        }
-        const leave = () => {
-          this.hoverSources.delete('rail')
-          this.scheduleClose()
-        }
-        const wheel = (event) => {
-          if (!this.panel.get().open || !this.listEl) return
-          event.preventDefault()
-          const delta = event.deltaMode === 1 ? event.deltaY * 16 : event.deltaY
-          this.listEl.scrollTop += delta
-        }
-        rail.addEventListener('pointerenter', enter)
-        rail.addEventListener('pointerleave', leave)
-        rail.addEventListener('wheel', wheel, { passive: false })
-        this.hoverSources = this.hoverSources || new Set()
-        this.railHandlers = () => {
-          rail.removeEventListener('focusin', focusIn)
-          rail.removeEventListener('pointerenter', enter)
-          rail.removeEventListener('pointerleave', leave)
-          rail.removeEventListener('wheel', wheel)
-          rail.removeAttribute('data-cp-rail')
-          rail.removeAttribute('data-cp-open')
-        }
-      }
 
-      detachRail() {
-        if (this.railHandlers) this.railHandlers()
-        this.railHandlers = null
-        this.rail = null
-      }
 
-      railModel() {
-        return railModelOf(this.rail)
-      }
+
+
+
 
     }
 
