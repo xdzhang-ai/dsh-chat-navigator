@@ -22,7 +22,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     const NS = 'dsh-chat-polish'
-    const BUILD_VERSION = '0.2.26'
+    const BUILD_VERSION = '0.2.27'
   const MAX_MATCHES = 2000
 
     const EN = {
@@ -302,6 +302,19 @@ window.__ModuleLoader__.load({
       [data-cp-rail][data-cp-open='true'] [role='tooltip'] {
         display: none !important;
       }
+      /* A panel jump glides the transcript, and the host samples the rail's
+         active turn while it runs: the native tick would race up and down
+         before landing. Pin it on the destination for the whole ride. */
+      [data-cp-rail][data-cp-travel] button[aria-current='true']::before {
+        transform: translateY(-50%) scaleX(0.6) !important;
+        background: var(--dsw-alias-border-l4) !important;
+        opacity: 1 !important;
+      }
+      [data-cp-rail][data-cp-travel] button[data-cp-target]::before {
+        transform: translateY(-50%) scaleX(1) !important;
+        background: var(--dsw-alias-label-primary) !important;
+        opacity: 1 !important;
+      }
       ::highlight(cp-find-all) {
         background-color: rgba(255, 196, 0, 0.26);
         color: inherit;
@@ -492,6 +505,8 @@ window.__ModuleLoader__.load({
           if (node && node.closest('.cp-finder, .cp-panel')) return
           // A real reader gesture ends a rewind: they took the page back.
           this.cancelRewind()
+          // And it takes the rail tick back from a jump the user interrupted.
+          this.unpinRailJump()
           this.gestureAt = window.performance.now()
         }
         for (const type of ['wheel', 'pointerdown', 'touchstart']) {
@@ -539,6 +554,7 @@ window.__ModuleLoader__.load({
         clearTimeout(this.idleScanTimer)
         clearTimeout(this.rewindTimer)
         clearTimeout(this.scrollGuard)
+        this.unpinRailJump()
         this.detachRail()
         this.clearHighlights()
       }
@@ -1159,7 +1175,11 @@ window.__ModuleLoader__.load({
           const rect = element && element.isConnected ? element.getBoundingClientRect() : null
           if (rect && rect.height > 0) {
             const band = this.bandFor(this.scrollport())
-            if (rect.top >= band.top - 4 && rect.top <= band.top + 40) return
+            if (rect.top >= band.top - 4 && rect.top <= band.top + 40) {
+              // The host has landed: the native tick is now the truth again.
+              this.unpinRailJump()
+              return
+            }
             // Give the host a couple of beats to land it; then finish ourselves.
             tries += 1
             if (tries >= 2) {
@@ -1641,6 +1661,7 @@ window.__ModuleLoader__.load({
         // A new navigation supersedes whatever the previous one was guarding:
         // the arrival watchdog belongs to one jump and must not drag the page
         // back after the reader has chosen another turn.
+        this.unpinRailJump()
         this.scrollToken = (this.scrollToken || 0) + 1
         this.corrections = 0
         // If the host is mid-paging it is writing the scroll position every
@@ -1650,7 +1671,10 @@ window.__ModuleLoader__.load({
       }
       performJump(turn) {
         this.setActiveTurn(turn)
-        this.glide(this.scrollport())
+        // A turn that is not mounted yet has to be paged in first; making that
+        // jump smooth races the host's load-then-land path and can drop the
+        // landing, so only mounted targets get the glide.
+        if (this.rowOf(turn)) this.glide(this.scrollport())
         // Prefer the host's own navigation: it is the path the native rail
         // marks use, so the host keeps its scroll observation and the rail's
         // active marker in sync. Our own scrolling silently desynced them.
@@ -1663,11 +1687,13 @@ window.__ModuleLoader__.load({
           const index = model.items.indexOf(item)
           const mark = index >= 0 && this.rail ? this.rail.querySelector(`button[data-index="${index}"]`) : null
           if (mark) {
+            this.pinRailJump(mark, turn)
             mark.click()
             this.retryLanding(turn)
             return
           }
           try {
+            this.pinRailJump(this.railButtonFor(turn), turn)
             model.onNavigate(item)
             this.retryLanding(turn)
             return
@@ -1677,12 +1703,78 @@ window.__ModuleLoader__.load({
         }
         const button = this.railButtonFor(turn)
         if (button) {
+          this.pinRailJump(button, turn)
           button.click()
           this.retryLanding(turn)
           return
         }
         const element = this.rowOf(turn)
         if (element && element.isConnected) this.ensureVisible(element, null, 'top')
+      }
+
+      /**
+       * Hold the rail's active tick on the jump destination while the
+       * transcript glides there.
+       *
+       * The host samples which turn is visible every half second and moves the
+       * native tick accordingly, so a long smooth ride makes the tick run
+       * through the turns in between and bounce back on landing. The plugin
+       * cannot state the host's active turn directly, so it masks the tick
+       * with CSS for the duration of the ride: every transient active mark is
+       * drawn as a resting tick, the destination as the active one.
+       */
+      pinRailJump(mark, turn) {
+        this.unpinRailJump()
+        const index = mark && mark.getAttribute ? mark.getAttribute('data-index') : null
+        if (!this.rail || index === null || index === undefined) return
+        this.rail.setAttribute('data-cp-travel', '')
+        mark.setAttribute('data-cp-target', '')
+        const token = (this.railJumpToken = (this.railJumpToken || 0) + 1)
+        let ticks = 0
+        const tick = () => {
+          if (this.disposed || token !== this.railJumpToken) return
+          ticks += 1
+          // The rail can be detached and rebuilt while the host pages history
+          // in; re-assert on whenever it currently lives.
+          const rail = this.rail
+          if (rail) {
+            if (!rail.hasAttribute('data-cp-travel')) rail.setAttribute('data-cp-travel', '')
+            if (!rail.querySelector('button[data-cp-target]')) {
+              const again = rail.querySelector(`button[data-index="${index}"]`)
+              if (again) again.setAttribute('data-cp-target', '')
+            }
+          }
+          // A jump that has to page first can sit still for a while before the
+          // transcript moves, so the ride is ended by the landing watcher (or
+          // the cap), never by a quiet scroll alone.
+          if (turn !== null && turn !== undefined) {
+            const row = this.rowOf(turn)
+            const rect = row && row.isConnected ? row.getBoundingClientRect() : null
+            if (rect && rect.height > 0) {
+              const band = this.bandFor(this.scrollport())
+              if (rect.top >= band.top - 4 && rect.top <= band.top + 40) {
+                this.unpinRailJump()
+                return
+              }
+            }
+          }
+          if (ticks * 120 >= 8000) {
+            this.unpinRailJump()
+            return
+          }
+          this.railJumpTimer = window.setTimeout(tick, 120)
+        }
+        this.railJumpTimer = window.setTimeout(tick, 120)
+      }
+
+      unpinRailJump() {
+        window.clearTimeout(this.railJumpTimer)
+        this.railJumpTimer = null
+        this.railJumpToken = (this.railJumpToken || 0) + 1
+        if (!this.rail) return
+        this.rail.removeAttribute('data-cp-travel')
+        const target = this.rail.querySelector('button[data-cp-target]')
+        if (target) target.removeAttribute('data-cp-target')
       }
 
       /** The host's own rail mark for a turn, used when the fiber is not readable. */
