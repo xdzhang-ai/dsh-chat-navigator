@@ -1,4 +1,4 @@
-# dsh-chat-polish
+# dsh-chat-navigator
 
 对话界面优化插件（DeepSeek Harness Client 插件）。只做一个 Client 模块，不引入任何 Host 代码，也不 import 其它 Harness Client 包。
 
@@ -44,21 +44,21 @@
 ## 安装
 
 ```bash
-dsh plugin --profile desktop install /Users/winter/zxd/projects/dsh/plugin/dsh-chat-polish
+dsh plugin --profile desktop install /Users/winter/zxd/projects/dsh/plugin/dsh-chat-navigator
 ```
 
 安装后重启会话界面（或刷新页面）生效。卸载：
 
 ```bash
-dsh plugin --profile desktop remove @local/dsh-chat-polish
+dsh plugin --profile desktop remove @local/dsh-chat-navigator
 ```
 
 ## 目录
 
 ```
-dsh-chat-polish/
+dsh-chat-navigator/
 ├── package.json          # dsh.bundle.patch + dsh.client（platform: web）
-├── cordis.patch.yml      # 插入 bundle 行 chat-polish
+├── cordis.patch.yml      # 插入 bundle 行 chat-navigator
 ├── index.js              # Host 空实现（仅占位）
 ├── client/client.js      # 全部逻辑与样式（单文件，手写 bundle）
 ├── locale/{en,zh}.json   # 插件列表标题 / 描述 / 详情文档
@@ -68,6 +68,7 @@ dsh-chat-polish/
 ```
 
 ## 更新记录
+- **0.3.0** — 改名：`dsh-chat-polish` → **`dsh-chat-navigator`**（插件 id `chat-navigator`、包名 `@local/dsh-chat-navigator`、仓库名同步）。两个功能不变：`⌘F` 对话内查找，悬停右侧横杠的轮次浮层。已安装的 profile 需要把旧的 link 换成新名字（`dsh plugin --profile desktop remove @local/dsh-chat-polish` 后按新路径安装），否则插件不会被识别。
 - **0.2.29** — 修「浮层跳转途中一顿」：已挂载的轮次原本是点宿主横条、让宿主做平滑跳转，宿主会在动画进行中重渲染自己的滚动观测，掉一帧，读起来就是滑到一半卡一下；现在已加载的轮次改由插件自己写平滑滚动（横条选中位仍按 0.2.27 钉住），落点交给 `retryLanding`，并改成「视口连续两拍不动才补位」，不再在宿主动画途中写 `scrollTop` 导致缓动被重启。未加载轮次仍走宿主加载后落地。
 - **0.2.28** — 修「浮层点过的轮次落地后，高亮却落在上一轮」：宿主的活动轮次是每 500ms 采样一次可见轮次算出来的，判定线是滚动区顶部往下 96px；当跳转目标停在判定线以下（贴底时根本没法再往上滚），宿主会说「上一轮才是当前轮」，浮层跟着它刷新，就把高亮画到了点击目标的上一行。现在浮层记住这次跳转的目标轮次，直到读者自己滚动（真实滚轮/触摸/方向键）、换一轮跳转或用查找条导航才交还给宿主；右侧横条的选中短位也一起保持到同一时刻，不会出现「浮层说第 34 轮、横条亮第 33 轮」。
 - **0.2.27** — 修「浮层点用户问题跳转时，右侧原生横条高亮上下来回跳」：宿主每 500ms 采一次可见轮次点亮横条，而浮层跳转是平滑滚动，途中会被采样成中间轮次、落地再回到目标，看起来就是短位上下来回跑。插件没法直接改宿主的活动轮次，所以跳转开始时给横条加 `data-cp-travel`、给目标标记加 `data-cp-target`：`::before` 短位用 CSS 把过路的选中态压成静止短位、把目标画成选中态，落地后继续钉在目标轮次，直到读者滚动、换一轮跳转或使用查找条导航才交还宿主。顺带修掉浮层点「尚未加载的轮次」偶尔不落地：那段原本也套了平滑滚动，会和宿主「加载历史→落地」抢滚动，现在只有已挂载的轮次走平滑。

@@ -1,5 +1,5 @@
 /**
- * dsh-chat-polish — Client half.
+ * dsh-chat-navigator — Client half.
  *
  * Two conversation-surface refinements for DeepSeek Harness:
  *
@@ -15,14 +15,14 @@
  * is imported and no Host code is required.
  */
 window.__ModuleLoader__.load({
-  id: '@local/dsh-chat-polish',
+  id: '@local/dsh-chat-navigator',
   factory(require) {
     const React = require('react')
     const { useEffect, useRef, useSyncExternalStore } = React
     const h = React.createElement
 
-    const NS = 'dsh-chat-polish'
-    const BUILD_VERSION = '0.2.29'
+    const NS = 'dsh-chat-navigator'
+    const BUILD_VERSION = '0.3.0'
   const MAX_MATCHES = 2000
 
     const EN = {
