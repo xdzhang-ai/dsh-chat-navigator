@@ -22,7 +22,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     const NS = 'dsh-chat-polish'
-    const BUILD_VERSION = '0.2.24'
+    const BUILD_VERSION = '0.2.25'
   const MAX_MATCHES = 2000
 
     const EN = {
@@ -468,6 +468,8 @@ window.__ModuleLoader__.load({
           if (!event.isTrusted) return
           const node = event.target instanceof Element ? event.target : null
           if (node && node.closest('.cp-finder, .cp-panel')) return
+          // A real reader gesture ends a rewind: they took the page back.
+          this.cancelRewind()
           this.gestureAt = window.performance.now()
         }
         for (const type of ['wheel', 'pointerdown', 'touchstart']) {
@@ -513,6 +515,7 @@ window.__ModuleLoader__.load({
         clearTimeout(this.closeTimer)
         clearTimeout(this.syncTimer)
         clearTimeout(this.idleScanTimer)
+        clearTimeout(this.rewindTimer)
         clearTimeout(this.scrollGuard)
         this.detachRail()
         this.clearHighlights()
@@ -585,7 +588,7 @@ window.__ModuleLoader__.load({
           }
           const finder = this.finder.get()
           if (!finder.open || !finder.query) return
-          this.scan(finder.query, false, this.activeIdentity() ?? finder.active)
+          this.scan(finder.query, false, this.rewinding ? 0 : this.activeIdentity() ?? finder.active)
         }
         this.idleScanTimer = window.setTimeout(run, 220)
       }
@@ -619,6 +622,7 @@ window.__ModuleLoader__.load({
       }
 
       closeFinder() {
+        this.cancelRewind()
         this.clearHighlights()
         this.ranges = []
         this.finder.set({
@@ -750,6 +754,14 @@ window.__ModuleLoader__.load({
       }
 
       next(step) {
+        // While a rewind is pulling the older pages in, keep the steps and
+        // replay them once the conversation is whole: fighting the loading
+        // pages would leave the highlight stranded off screen.
+        if (this.rewinding) {
+          this.rewindPending = (this.rewindPending || 0) + step
+          return
+        }
+        this.cancelRewind()
         // Resolve where we are by identity, not by index: a page loaded above us
         // inserts matches at the front, so the old index would point somewhere
         // else and the next Enter would restart from the wrong place.
@@ -764,7 +776,98 @@ window.__ModuleLoader__.load({
         const active = wrapIndex(from + step, length)
         this.finder.set({ ...finder, active })
         this.applyHighlights(active)
+        // Wrapping past the last match must go back to the first TURN, not to
+        // whatever the mounted window happens to hold: the host keeps only a
+        // window of the conversation, so that first match sits in the middle.
+        if (step > 0 && from === length - 1 && this.earlierButton()) {
+          this.rewindToStart()
+          return
+        }
         this.scrollToActive(active)
+      }
+
+      /** The host's "load earlier" control, while older turns still exist. */
+      earlierButton() {
+        const scope = this.getScope()
+        const edge = scope ? scope.querySelector('[data-chat-history]') : null
+        const button = edge ? edge.querySelector('button') : null
+        return button && button.isConnected && !button.disabled ? button : null
+      }
+
+      cancelRewind() {
+        this.rewindPending = 0
+        if (!this.rewinding) return
+        this.rewinding = false
+        this.rewindToken = (this.rewindToken || 0) + 1
+        window.clearTimeout(this.rewindTimer)
+        window.clearTimeout(this.rewindSettle)
+      }
+
+      /**
+       * Pull the whole conversation in before landing on the first match.
+       *
+       * The finder pool only covers mounted rows, so right after a wrap the
+       * "first" match is really the first one in the tail window — a middle
+       * turn. Click the host's load-earlier edge until it stops producing
+       * rows, then rescan and land on the earliest match that now exists.
+       */
+      rewindToStart() {
+        this.cancelRewind()
+        const query = this.finder.get().query
+        if (!query || !this.getScope()) return
+        const token = (this.rewindToken = (this.rewindToken || 0) + 1)
+        this.rewinding = true
+        const deadline = Date.now() + 8000
+        const measure = () => {
+          const live = this.getScope()
+          const port = this.scrollport()
+          return `${live ? live.querySelectorAll('[data-chat-turn]').length : 0}:${port ? port.scrollHeight : 0}`
+        }
+        let last = measure()
+        let stalls = 0
+        const finish = () => {
+          if (this.disposed || token !== this.rewindToken) return
+          this.rewinding = false
+          const pending = this.rewindPending || 0
+          this.rewindPending = 0
+          const finder = this.finder.get()
+          if (!finder.open || finder.query !== query) return
+          this.scan(finder.query, false, 0)
+          this.scrollToActive(0)
+          if (pending) {
+            this.rewindSettle = window.setTimeout(() => {
+              if (this.disposed || this.rewinding) return
+              this.next(pending > 0 ? 1 : -1)
+            }, 220)
+          }
+        }
+        const tick = () => {
+          if (this.disposed || token !== this.rewindToken) return
+          const finder = this.finder.get()
+          if (!finder.open || finder.query !== query) {
+            this.cancelRewind()
+            return
+          }
+          const button = this.earlierButton()
+          if (!button || Date.now() > deadline) {
+            finish()
+            return
+          }
+          const current = measure()
+          if (current === last) stalls += 1
+          else {
+            last = current
+            stalls = 0
+          }
+          // Two quiet ticks: the host either has no more pages or is behind.
+          if (stalls >= 2) {
+            finish()
+            return
+          }
+          button.click()
+          this.rewindTimer = window.setTimeout(tick, 260)
+        }
+        tick()
       }
 
       /** What the user is standing on right now, independent of its index. */
