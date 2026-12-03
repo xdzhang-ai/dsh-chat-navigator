@@ -22,7 +22,7 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     const NS = 'dsh-chat-polish'
-    const BUILD_VERSION = '0.2.25'
+    const BUILD_VERSION = '0.2.26'
   const MAX_MATCHES = 2000
 
     const EN = {
@@ -31,6 +31,7 @@ window.__ModuleLoader__.load({
       'finder.next': 'Next match',
       'finder.prev': 'Previous match',
       'finder.close': 'Close search',
+      'finder.loading': 'Loading earlier turns',
       'panel.label': 'Conversation turns',
       'panel.empty': 'No messages yet',
       'panel.turn': 'Turn {turn}',
@@ -42,6 +43,7 @@ window.__ModuleLoader__.load({
       'finder.next': '下一个',
       'finder.prev': '上一个',
       'finder.close': '关闭搜索',
+      'finder.loading': '正在加载更早的对话',
       'panel.label': '历史轮次',
       'panel.empty': '暂无消息',
       'panel.turn': '第 {turn} 轮',
@@ -95,6 +97,21 @@ window.__ModuleLoader__.load({
       .cp-finder-count.is-empty {
         color: var(--dsw-alias-state-error-primary);
       }
+      /* Rewind spinner: the finder has to pull the older pages in before it can
+         land on the first turn, so show that the wait has a reason. */
+      .cp-finder-busy {
+        width: 12px;
+        height: 12px;
+        flex: none;
+        margin-right: 2px;
+        border-radius: 50%;
+        border: 2px solid var(--dsw-alias-border-l2);
+        border-top-color: var(--dsw-alias-label-primary);
+        animation: cp-spin 0.8s linear infinite;
+      }
+      @keyframes cp-spin {
+        to { transform: rotate(360deg); }
+      }
       .cp-finder-divider {
         width: 1px;
         height: 18px;
@@ -139,6 +156,10 @@ window.__ModuleLoader__.load({
       @media (prefers-reduced-motion: reduce) {
         .cp-glide {
           scroll-behavior: auto !important;
+        }
+        .cp-finder-busy {
+          animation: none;
+          opacity: 0.6;
         }
       }
 
@@ -382,6 +403,7 @@ window.__ModuleLoader__.load({
           active: 0,
           total: 0,
           capped: false,
+          busy: false,
           nonce: 0,
           top: 64,
           right: 24,
@@ -644,6 +666,7 @@ window.__ModuleLoader__.load({
       }
 
       setQuery(query) {
+        this.cancelRewind()
         this.finder.set({ ...this.finder.get(), query, active: 0 })
         clearTimeout(this.scanTimer)
         this.scanTimer = window.setTimeout(() => this.scan(query, true), 90)
@@ -796,6 +819,7 @@ window.__ModuleLoader__.load({
 
       cancelRewind() {
         this.rewindPending = 0
+        if (this.finder.get().busy) this.finder.set({ ...this.finder.get(), busy: false })
         if (!this.rewinding) return
         this.rewinding = false
         this.rewindToken = (this.rewindToken || 0) + 1
@@ -817,6 +841,7 @@ window.__ModuleLoader__.load({
         if (!query || !this.getScope()) return
         const token = (this.rewindToken = (this.rewindToken || 0) + 1)
         this.rewinding = true
+        this.finder.set({ ...this.finder.get(), busy: true })
         const deadline = Date.now() + 8000
         const measure = () => {
           const live = this.getScope()
@@ -828,6 +853,7 @@ window.__ModuleLoader__.load({
         const finish = () => {
           if (this.disposed || token !== this.rewindToken) return
           this.rewinding = false
+          this.finder.set({ ...this.finder.get(), busy: false })
           const pending = this.rewindPending || 0
           this.rewindPending = 0
           const finder = this.finder.get()
@@ -1791,6 +1817,14 @@ window.__ModuleLoader__.load({
               onKeyDown: onInputKeyDown,
               onChange: (event) => ctrl.setQuery(event.target.value),
             }),
+            finder.busy
+              ? h('span', {
+                  className: 'cp-finder-busy',
+                  role: 'status',
+                  title: t('finder.loading'),
+                  'aria-label': t('finder.loading'),
+                })
+              : null,
             h('span', {
               className: `cp-finder-count${hasQuery && finder.total === 0 ? ' is-empty' : ''}`,
               'aria-live': 'polite',
