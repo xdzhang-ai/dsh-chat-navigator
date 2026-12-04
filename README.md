@@ -37,6 +37,10 @@ DeepSeek Harness 对话界面的两个导航能力：**`⌘F` 全文查找**，�
 | --- | --- |
 | ![](docs/screenshots/finder-dark.png) | ![](docs/screenshots/panel-dark.png) |
 
+| 对话内查找（亮色） | 轮次历史浮层（亮色） |
+| --- | --- |
+| ![](docs/screenshots/finder-light.png) | ![](docs/screenshots/panel-light.png) |
+
 ## 安装
 
 在插件市场（[dsh-market](https://github.com/dsh-market/dsh-market)）搜「对话导航」一键安装，或直接：
@@ -60,7 +64,8 @@ dsh-chat-navigator/
 ├── index.js              # Host 空实现（仅占位）
 ├── client/client.js      # 全部逻辑与样式（单文件，手写 bundle）
 ├── locale/{en,zh}.json   # 插件列表标题 / 描述 / 详情文档
-├── docs/{DETAIL.md,DETAIL.zh.md,preview.svg,screenshots}
+├── docs/{DETAIL.md,DETAIL.zh.md,preview.svg,promo-*,screenshots}
+├── screenshots.json      # 市场详情页截图清单（1-8 张）
 ├── assets/{icon-180,icon-512}.png   # 市场卡片图标
 ├── icon.svg
 └── README.md
