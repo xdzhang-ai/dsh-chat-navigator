@@ -1,0 +1,122 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><style>
+  *{margin:0;padding:0;box-sizing:border-box}
+  html,body{width:1280px;height:640px;overflow:hidden}
+  body{
+    font-family:"PingFang SC","Hiragino Sans GB","Noto Sans CJK SC","Microsoft YaHei",system-ui,sans-serif;
+    color:#f2f2f4;background:#101012;position:relative;
+  }
+  .bg{position:absolute;inset:0;
+    background:
+      radial-gradient(900px 520px at 78% 18%, rgba(78,161,255,.16), transparent 60%),
+      radial-gradient(700px 420px at 12% 92%, rgba(255,213,77,.10), transparent 62%),
+      linear-gradient(160deg,#141416 0%,#0e0e10 55%,#121216 100%);
+  }
+  .grid{position:absolute;inset:0;opacity:.5;
+    background-image:linear-gradient(rgba(255,255,255,.035) 1px,transparent 1px),linear-gradient(90deg,rgba(255,255,255,.035) 1px,transparent 1px);
+    background-size:40px 40px;
+    -webkit-mask-image:radial-gradient(700px 420px at 30% 30%,#000 40%,transparent 75%);
+  }
+  .wrap{position:relative;display:flex;height:100%;padding:54px 52px 46px 68px;gap:34px}
+  .left{width:520px;display:flex;flex-direction:column;justify-content:center}
+  .brand{display:flex;align-items:center;gap:14px;margin-bottom:26px}
+  .logo{width:50px;height:50px;border-radius:15px;display:grid;place-items:center;
+    background:linear-gradient(145deg,#2a2a30,#191a1e);border:1px solid #33333a;
+    box-shadow:0 10px 26px rgba(0,0,0,.45), inset 0 1px 0 rgba(255,255,255,.06)}
+  .logo svg{width:30px;height:30px}
+  .wordmark{font-family:"SF Pro Display",system-ui,sans-serif;font-size:25px;font-weight:700;letter-spacing:-.2px}
+  .wordmark span{color:#8f8f99;font-weight:500}
+  .kicker{font-size:14px;letter-spacing:.32em;color:#8a8a95;margin-bottom:14px;text-transform:uppercase}
+  h1{font-size:62px;line-height:1.12;font-weight:800;letter-spacing:-1.2px;margin-bottom:18px}
+  h1 em{font-style:normal;color:#ffd54d}
+  .sub{font-size:20px;color:#a7a7b0;line-height:1.6;margin-bottom:34px}
+  .feats{display:flex;flex-direction:column;gap:16px;margin-bottom:36px}
+  .feat{display:flex;align-items:flex-start;gap:14px}
+  .dot{width:30px;height:30px;border-radius:9px;background:#1c1d21;border:1px solid #2f3037;display:grid;place-items:center;flex:none;margin-top:1px}
+  .dot svg{width:16px;height:16px}
+  .feat b{display:block;font-size:17.5px;font-weight:600;letter-spacing:.1px}
+  .feat small{display:block;font-size:14.5px;color:#8f8f9a;margin-top:3px}
+  .install{display:inline-flex;align-items:center;gap:9px;align-self:flex-start;white-space:nowrap;
+    background:#16171a;border:1px solid #2b2c32;border-radius:11px;padding:11px 16px;
+    font-family:"SF Mono",ui-monospace,Menlo,monospace;font-size:12.5px;color:#c9c9d2}
+  .install .p{color:#5f6068}
+  .install .c{color:#ffd54d}
+  .right{flex:1;position:relative;display:flex;align-items:center;justify-content:flex-end}
+  .app{width:604px;height:534px;border-radius:20px;background:linear-gradient(180deg,#1a1a1e,#151518);
+    border:1px solid #2b2c32;position:relative;overflow:hidden;
+    box-shadow:0 40px 80px rgba(0,0,0,.55), inset 0 1px 0 rgba(255,255,255,.05)}
+  .appbar{height:44px;display:flex;align-items:center;gap:7px;padding:0 16px;border-bottom:1px solid #232429}
+  .appbar i{width:9px;height:9px;border-radius:50%;background:#32333a;display:block}
+  .appbar .title{margin-left:8px;font-size:12px;color:#74747e}
+  .flow{position:absolute;top:44px;left:0;right:0;bottom:0;padding:74px 66px 22px 26px;display:flex;flex-direction:column;gap:16px}
+  .msg{display:flex;gap:10px}
+  .msg .av{width:26px;height:26px;border-radius:50%;background:#26272d;flex:none;display:grid;place-items:center;font-size:11px;color:#8d8d98}
+  .bub{background:#1f2025;border:1px solid #2a2b31;border-radius:12px;padding:10px 13px;font-size:13.5px;color:#cfcfd8;line-height:1.55;max-width:400px}
+  .me{align-self:flex-end;flex-direction:row-reverse}
+  .me .bub{background:#242a33;border-color:#2f3a4a;color:#dbe6f4}
+  .hl{background:rgba(255,213,77,.22);color:#ffe08a;border-radius:4px;padding:0 3px;box-shadow:0 0 0 1px rgba(255,213,77,.28) inset}
+  .hl2{background:rgba(255,213,77,.10);border-radius:4px;padding:0 3px}
+  .finder{position:absolute;top:52px;right:26px;width:300px;display:flex;align-items:center;gap:8px;
+    background:#202126;border:1px solid #3a3b43;border-radius:10px;padding:8px 10px;
+    box-shadow:0 16px 34px rgba(0,0,0,.5)}
+  .finder svg{width:14px;height:14px;flex:none;color:#8f8f9a}
+  .finder .q{font-family:"SF Mono",ui-monospace,Menlo,monospace;font-size:13px;color:#f0f0f4}
+  .finder .count{margin-left:auto;font-family:"SF Mono",ui-monospace,Menlo,monospace;font-size:12px;color:#8f8f9a}
+  .rail{position:absolute;top:44px;right:0;bottom:0;width:46px;border-left:1px solid rgba(255,255,255,.04);
+    display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px}
+  .mark{width:14px;height:3px;border-radius:2px;background:#3a3b43}
+  .mark.act{width:22px;background:#4ea1ff;box-shadow:0 0 12px rgba(78,161,255,.55)}
+  .panel{position:absolute;right:54px;top:96px;width:196px;background:#1e1f24;border:1px solid #33343c;border-radius:14px;
+    padding:8px;box-shadow:0 26px 60px rgba(0,0,0,.6)}
+  .row{display:flex;align-items:center;gap:8px;padding:8px 9px;border-radius:8px;font-size:12.5px;color:#a9a9b3;white-space:nowrap;overflow:hidden}
+  .row .m{width:16px;height:2.5px;border-radius:2px;background:#3f4048;flex:none}
+  .row.cur{background:#2a2b31;color:#f1f1f5}
+  .row.cur .m{width:26px;background:#4ea1ff}
+  .badge{position:absolute;left:52px;bottom:26px;display:flex;align-items:center;gap:8px;font-size:12.5px;color:#8b8b95}
+  .badge .k{border:1px solid #2f3037;border-radius:6px;padding:3px 7px;font-family:"SF Mono",ui-monospace,Menlo,monospace;font-size:11px;color:#b9b9c3;background:#17181b}
+</style></head><body>
+<div class="bg"></div><div class="grid"></div>
+<div class="wrap">
+  <div class="left">
+    <div class="brand">
+      <div class="logo"><svg viewBox="0 0 36 36"><path d="M6.5 11A4.5 4.5 0 0 1 11 6.5h14A4.5 4.5 0 0 1 29.5 11v9a4.5 4.5 0 0 1-4.5 4.5h-8.2L10.5 29.5v-5.3A4.5 4.5 0 0 1 6.5 20V11Z" fill="none" stroke="#4ea1ff" stroke-width="2.2" stroke-linejoin="round"/><circle cx="17.5" cy="14.2" r="4" fill="none" stroke="#4ea1ff" stroke-width="2.2"/><path d="m20.6 17.4 3.2 3.2" fill="none" stroke="#4ea1ff" stroke-width="2.2" stroke-linecap="round"/></svg></div>
+      <div class="wordmark">dsh-chat-<span>navigator</span></div>
+    </div>
+    <div class="kicker">DeepSeek Harness · 对话导航</div>
+    <h1>长对话，<br>找得到，<em>跳得准</em></h1>
+    <div class="sub">⌘F 全文查找 + 右侧轮次浮层，<br>不再为「刚才那句话在第几轮」翻页。</div>
+    <div class="feats">
+      <div class="feat"><div class="dot"><svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.6" fill="none" stroke="#4ea1ff" stroke-width="1.6"/><path d="m10.5 10.5 3 3" stroke="#4ea1ff" stroke-width="1.6" stroke-linecap="round"/></svg></div><div><b>回车逐条跟随</b><small>命中高亮、计数、自动滚到可见带，流式输出与分页后也不跑丢</small></div></div>
+      <div class="feat"><div class="dot"><svg viewBox="0 0 16 16"><path d="M3 5h10M3 8h7M3 11h9" stroke="#ffd54d" stroke-width="1.6" stroke-linecap="round"/></svg></div><div><b>一轮一问，点哪跳哪</b><small>悬停右侧横杠滑出全部提问，未加载的历史也能直接落地</small></div></div>
+      <div class="feat"><div class="dot"><svg viewBox="0 0 16 16"><path d="M8 3v7M8 3 5 6M8 3l3 3M4 12h8" stroke="#8fe0b0" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></div><div><b>回卷自动加载</b><small>末尾再回车不再卡在中间轮：自动翻回首轮，落点精确</small></div></div>
+    </div>
+    <div class="install"><span class="p">$</span> dsh plugin add <span class="c">github:xdzhang-ai/dsh-chat-navigator#v0.3.1</span></div>
+  </div>
+  <div class="right">
+    <div class="app">
+      <div class="appbar"><i></i><i></i><i></i><span class="title">对话导航</span></div>
+      <div class="flow">
+        <div class="msg"><div class="av">你</div><div class="bub">这个插件市场里的 <span class="hl">插件</span> 是怎么装进来的？</div></div>
+        <div class="msg"><div class="av">AI</div><div class="bub">先从 GitHub 拉源码包，再按 bundles 顺序拼装……</div></div>
+        <div class="msg me"><div class="bub">那<b>插件</b>冲突怎么办？</div></div>
+        <div class="msg"><div class="av">AI</div><div class="bub">行有 id，同 id 才覆盖；样式各自命名空间，互不打架。</div></div>
+        <div class="msg me"><div class="bub">现在能搜<span class="hl2">插件</span>了吗？</div></div>
+      </div>
+      <div class="finder"><svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.6" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="m10.5 10.5 3 3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span class="q">插件</span><span class="count">1/41</span></div>
+      <div class="panel">
+        <div class="row"><span class="m"></span>还是双行</div>
+        <div class="row cur"><span class="m"></span>插件市场怎么进</div>
+        <div class="row"><span class="m"></span>轮回后落中间</div>
+        <div class="row"><span class="m"></span>浮层高亮错位</div>
+        <div class="row"><span class="m"></span>跳转抖动修好了吗</div>
+      </div>
+      <div class="rail">
+        <span class="mark"></span><span class="mark"></span><span class="mark"></span><span class="mark act"></span>
+        <span class="mark"></span><span class="mark"></span><span class="mark"></span><span class="mark"></span>
+        <span class="mark"></span><span class="mark"></span><span class="mark"></span>
+      </div>
+    </div>
+    <div class="badge"><span class="k">⌘F</span> 打开查找 <span style="color:#3c3d45">·</span> <span class="k">↑↓</span> <span class="k">Enter</span> 浮层导航</div>
+  </div>
+</div>
+</body></html>

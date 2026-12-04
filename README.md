@@ -1,5 +1,7 @@
 # dsh-chat-navigator
 
+![dsh-chat-navigator](docs/promo-dark.png)
+
 DeepSeek Harness 对话界面的两个导航能力：**`⌘F` 全文查找**，以及**悬停右侧横杠弹出的轮次浮层**（快速跳到任意一轮提问）。纯 Client 插件，不引入 Host 代码，也不依赖其它 Harness Client 包。
 
 ## 功能

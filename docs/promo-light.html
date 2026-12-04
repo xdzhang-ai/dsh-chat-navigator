@@ -1,0 +1,99 @@
+<!doctype html><html><head><meta charset="utf-8"><style>
+ *{margin:0;padding:0;box-sizing:border-box}
+ html,body{width:1280px;height:640px;overflow:hidden}
+ body{font-family:"PingFang SC","Hiragino Sans GB","Noto Sans CJK SC",system-ui,sans-serif;color:#1f2024;background:#fff;position:relative}
+ .bg{position:absolute;inset:0;background:radial-gradient(760px 460px at 82% 24%,rgba(36,123,191,.08),transparent 62%),radial-gradient(620px 380px at 10% 96%,rgba(255,196,0,.07),transparent 60%),linear-gradient(165deg,#ffffff 0%,#fbfcfe 58%,#f6f8fc 100%)}
+ .grid{position:absolute;inset:0;opacity:.55;background-image:linear-gradient(rgba(31,32,36,.045) 1px,transparent 1px),linear-gradient(90deg,rgba(31,32,36,.045) 1px,transparent 1px);background-size:40px 40px;-webkit-mask-image:radial-gradient(680px 420px at 28% 30%,#000 40%,transparent 76%)}
+ .wrap{position:relative;display:flex;height:100%;padding:52px 44px 44px 64px;gap:20px;align-items:center}
+ .left{width:536px;flex:none}
+ .brand{display:flex;align-items:center;gap:13px;margin-bottom:24px}
+ .logo{width:48px;height:48px;border-radius:14px;display:grid;place-items:center;background:#fff;border:1px solid #e3e8f1;box-shadow:0 10px 24px rgba(31,50,90,.10)}
+ .logo svg{width:30px;height:30px}
+ .wordmark{font-family:"SF Pro Display",system-ui,sans-serif;font-size:24px;font-weight:700;letter-spacing:-.2px;color:#1b1c20}
+ .wordmark span{color:#9aa1ad;font-weight:500}
+ .kicker{font-size:13px;letter-spacing:.3em;color:#7d8695;margin-bottom:12px}
+ h1{font-size:58px;line-height:1.14;font-weight:800;letter-spacing:-1px;margin-bottom:16px;color:#16171b}
+ h1 em{font-style:normal;color:#247bbf}
+ .sub{font-size:19px;color:#5b6270;line-height:1.62;margin-bottom:30px}
+ .feats{display:flex;flex-direction:column;gap:14px;margin-bottom:30px}
+ .feat{display:flex;align-items:flex-start;gap:12px}
+ .dot{width:28px;height:28px;border-radius:9px;background:#eef3fa;border:1px solid #dbe6f5;display:grid;place-items:center;flex:none;margin-top:1px}
+ .dot svg{width:15px;height:15px}
+ .feat b{display:block;font-size:17px;font-weight:600;color:#1c1d22}
+ .feat small{display:block;font-size:14px;color:#6c7482;margin-top:2px}
+ .install{display:inline-flex;align-items:center;gap:9px;background:#f7f9fd;border:1px solid #e2e8f3;border-radius:10px;padding:10px 14px;font-family:"SF Mono",ui-monospace,Menlo,monospace;font-size:12.5px;color:#3d4453;white-space:nowrap}
+ .install .p{color:#9aa3b2}.install .c{color:#247bbf}
+ .right{flex:1;min-width:0;display:flex;flex-direction:column;align-items:center}
+ .artwrap{position:relative;width:598px}
+ .art{background:#fff;border:1px solid #e6ebf4;border-radius:18px;padding:10px;box-shadow:0 30px 60px rgba(31,50,90,.10),0 2px 6px rgba(31,50,90,.05)}
+ .inner{width:578px;height:271px;overflow:hidden}
+ .chip{position:absolute;left:16px;bottom:-12px;background:#1f2024;color:#fff;font-family:"SF Mono",ui-monospace,Menlo,monospace;font-size:11px;padding:4px 9px;border-radius:6px;letter-spacing:.02em;box-shadow:0 8px 18px rgba(0,0,0,.18)}
+ .caption{display:flex;gap:16px;margin-top:34px;font-size:12.5px;color:#7d8695;white-space:nowrap}
+ .caption b{color:#3d4453;font-weight:600}
+</style></head><body>
+<div class="bg"></div><div class="grid"></div>
+<div class="wrap">
+ <div class="left">
+  <div class="brand">
+    <div class="logo"><svg viewBox="0 0 36 36"><path d="M6.5 11A4.5 4.5 0 0 1 11 6.5h14A4.5 4.5 0 0 1 29.5 11v9a4.5 4.5 0 0 1-4.5 4.5h-8.2L10.5 29.5v-5.3A4.5 4.5 0 0 1 6.5 20V11Z" fill="none" stroke="#247bbf" stroke-width="2.2" stroke-linejoin="round"/><circle cx="17.5" cy="14.2" r="4" fill="none" stroke="#247bbf" stroke-width="2.2"/><path d="m20.6 17.4 3.2 3.2" fill="none" stroke="#247bbf" stroke-width="2.2" stroke-linecap="round"/></svg></div>
+    <div class="wordmark">dsh-chat-<span>navigator</span></div>
+  </div>
+  <div class="kicker">DEEPSEEK HARNESS · 对话导航</div>
+  <h1>长对话，<br>找得到，<em>跳得准</em></h1>
+  <div class="sub">⌘F 全文查找 + 右侧轮次浮层，<br>不再为「刚才那句话在第几轮」翻页。</div>
+  <div class="feats">
+   <div class="feat"><div class="dot"><svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.6" fill="none" stroke="#247bbf" stroke-width="1.6"/><path d="m10.5 10.5 3 3" stroke="#247bbf" stroke-width="1.6" stroke-linecap="round"/></svg></div><div><b>回车逐条跟随</b><small>命中高亮、计数、自动滚到可见带，流式输出与分页后也不跑丢</small></div></div>
+   <div class="feat"><div class="dot"><svg viewBox="0 0 16 16"><path d="M3 5h10M3 8h7M3 11h9" stroke="#e5a400" stroke-width="1.6" stroke-linecap="round"/></svg></div><div><b>一轮一问，点哪跳哪</b><small>悬停右侧横杠滑出全部提问，未加载的历史也能直接落地</small></div></div>
+   <div class="feat"><div class="dot"><svg viewBox="0 0 16 16"><path d="M8 3v7M8 3 5 6M8 3l3 3M4 12h8" stroke="#1f9d63" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg></div><div><b>回卷自动加载</b><small>末尾再回车不再卡在中间轮：自动翻回首轮，落点精确</small></div></div>
+  </div>
+  <div class="install"><span class="p">$</span> dsh plugin add <span class="c">github:xdzhang-ai/dsh-chat-navigator#v0.3.1</span></div>
+ </div>
+ <div class="right">
+  <div class="artwrap">
+    <div class="art"><div class="inner"><svg xmlns="http://www.w3.org/2000/svg" width="640" height="300" viewBox="0 0 640 300" style="display:block;transform:scale(.903);transform-origin:top left">
+  <rect x="0" y="0" width="640" height="300" fill="#ffffff"/>
+  <rect x="24" y="30" width="272" height="240" rx="16" fill="#f7f8fb" stroke="#e6e9f0" stroke-width="1.5"/>
+  <rect x="44" y="60" width="150" height="9" rx="4.5" fill="#dfe4ee"/>
+  <rect x="44" y="82" width="190" height="9" rx="4.5" fill="#dfe4ee"/>
+  <rect x="44" y="82" width="64" height="9" rx="4.5" fill="#ffc400" opacity="0.55"/>
+  <rect x="44" y="104" width="120" height="9" rx="4.5" fill="#dfe4ee"/>
+  <rect x="44" y="126" width="170" height="9" rx="4.5" fill="#dfe4ee"/>
+  <rect x="44" y="148" width="90" height="9" rx="4.5" fill="#dfe4ee"/>
+  <rect x="120" y="170" width="164" height="40" rx="10" fill="#1f2024"/>
+  <rect x="134" y="183" width="36" height="14" rx="3" fill="#ffd54d"/>
+  <rect x="178" y="188" width="26" height="4" rx="2" fill="#82868f"/>
+  <path d="M228 192l4-4 4 4" fill="none" stroke="#c9ced7" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M244 188l4 4 4-4" fill="none" stroke="#c9ced7" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M264 185l10 10M274 185l-10 10" fill="none" stroke="#c9ced7" stroke-width="2" stroke-linecap="round"/>
+
+  <rect x="344" y="30" width="272" height="240" rx="16" fill="#fbfcfe" stroke="#e6e9f0" stroke-width="1.5"/>
+  <path d="M372 52v198" fill="none" stroke="#d4dae5" stroke-width="2" stroke-linecap="round"/>
+  <rect x="366" y="60" width="12" height="3" rx="1.5" fill="#c2c9d6"/>
+  <rect x="366" y="86" width="12" height="3" rx="1.5" fill="#c2c9d6"/>
+  <rect x="362" y="112" width="20" height="3" rx="1.5" fill="#247bbf"/>
+  <rect x="366" y="138" width="12" height="3" rx="1.5" fill="#c2c9d6"/>
+  <rect x="366" y="164" width="12" height="3" rx="1.5" fill="#c2c9d6"/>
+  <rect x="366" y="190" width="12" height="3" rx="1.5" fill="#c2c9d6"/>
+  <rect x="366" y="216" width="12" height="3" rx="1.5" fill="#c2c9d6"/>
+  <rect x="390" y="40" width="204" height="212" rx="14" fill="#ffffff" stroke="#e6e9f0" stroke-width="1.5"/>
+  <rect x="470" y="56" width="100" height="8" rx="4" fill="#dfe4ee"/>
+  <rect x="582" y="59" width="12" height="2" rx="1" fill="#c2c9d6"/>
+  <rect x="430" y="82" width="140" height="8" rx="4" fill="#dfe4ee"/>
+  <rect x="582" y="85" width="12" height="2" rx="1" fill="#c2c9d6"/>
+  <rect x="452" y="108" width="118" height="8" rx="4" fill="#e6ebf5"/>
+  <rect x="572" y="111" width="22" height="2" rx="1" fill="#247bbf"/>
+  <rect x="492" y="134" width="78" height="8" rx="4" fill="#dfe4ee"/>
+  <rect x="582" y="137" width="12" height="2" rx="1" fill="#c2c9d6"/>
+  <rect x="440" y="160" width="130" height="8" rx="4" fill="#dfe4ee"/>
+  <rect x="582" y="163" width="12" height="2" rx="1" fill="#c2c9d6"/>
+  <rect x="506" y="186" width="64" height="8" rx="4" fill="#dfe4ee"/>
+  <rect x="582" y="189" width="12" height="2" rx="1" fill="#c2c9d6"/>
+  <rect x="586" y="50" width="3" height="192" rx="1.5" fill="#eef1f6"/>
+</svg>
+</div></div>
+    <span class="chip">v0.3.1 · 零依赖</span>
+  </div>
+  <div class="caption"><span><b>⌘F</b> 全文查找，回车逐条跟随</span><span><b>悬停横杠</b> 一轮一问，点哪跳哪</span></div>
+ </div>
+</div>
+</body></html>
