@@ -195,6 +195,17 @@ const BUILD_VERSION = '0.3.1'
         right: -12px;
         width: 12px;
       }
+      .cp-panel[data-side='left'] {
+        transform: translateX(-8px) scale(0.98);
+        transform-origin: 0% 50%;
+      }
+      .cp-panel[data-side='left']::after {
+        right: auto;
+        left: -12px;
+      }
+      .cp-panel[data-side='left'][data-open='true'] {
+        transform: none;
+      }
       .cp-panel[data-open='true'] {
         opacity: 1;
         visibility: visible;
@@ -586,8 +597,10 @@ const BUILD_VERSION = '0.3.1'
           if (box.width <= 0 || box.height <= 0) continue
           const overlap = Math.min(box.bottom, rect.bottom) - Math.max(box.top, rect.top)
           if (overlap <= 0) continue
-          const onRight = box.left >= rect.left
-          if (!onRight) continue
+          // The rail sits beside the transcript, never inside it. Newer shells
+          // draw it in the left gutter, older ones on the right; both count.
+          const beside = box.right <= rect.left + 24 || box.left >= rect.right - 24
+          if (!beside) continue
           if (overlap > bestOverlap) {
             best = nav
             bestOverlap = overlap
@@ -971,7 +984,10 @@ const BUILD_VERSION = '0.3.1'
         if (scope) {
           // Sit just left of the turn rail so the bar never covers its marks.
           const rail = this.rail || this.findRail(scope)
-          const anchor = rail ? rail.getBoundingClientRect().left : scope.getBoundingClientRect().right
+          const railRect = rail ? rail.getBoundingClientRect() : null
+          const scopeRect = scope.getBoundingClientRect()
+          // Keep the bar clear of the marks on whichever side the rail is.
+          const anchor = railRect && railRect.left >= scopeRect.left ? railRect.left : scopeRect.right
           right = Math.max(12, Math.round(window.innerWidth - anchor + 10))
         }
         const clear = this.dragRegionBottom(right)
@@ -1572,8 +1588,18 @@ const BUILD_VERSION = '0.3.1'
         const viewportWidth = window.innerWidth
         const viewportHeight = window.innerHeight
         const railRect = rail ? rail.getBoundingClientRect() : null
+        const scope = this.getScope()
+        const scopeRect = scope ? scope.getBoundingClientRect() : null
+        // The rail can sit on either side of the transcript; the panel always
+        // opens toward the conversation so it never covers the marks.
+        let side = railRect && scopeRect && railRect.left < scopeRect.left ? 'left' : 'right'
         let right = railRect ? Math.round(viewportWidth - railRect.left + 10) : 24
-        if (viewportWidth - right - panelWidth < 8) right = Math.max(8, viewportWidth - panelWidth - 8)
+        let left = railRect ? Math.round(railRect.right + 10) : 24
+        if (side === 'left' && left + panelWidth > viewportWidth - 8) {
+          side = 'right'
+          right = Math.max(8, Math.round(viewportWidth - railRect.left + 10))
+        }
+        if (side === 'right' && viewportWidth - right - panelWidth < 8) right = Math.max(8, viewportWidth - panelWidth - 8)
         const railTop = railRect ? railRect.top : 72
         const railHeight = railRect ? railRect.height : 320
         const PAD = 14
@@ -1584,7 +1610,7 @@ const BUILD_VERSION = '0.3.1'
         const shown = Math.min(Math.max(panel.rows.length, 1), maxRows)
         const height = shown * PITCH + PAD
         const top = clamp(Math.round(railTop + railHeight / 2 - height / 2), 12, viewportHeight - height - 12)
-        return { top, right, maxHeight: height }
+        return { top, side, right, left, maxHeight: height }
       }
 
       openPanel() {
@@ -2051,7 +2077,11 @@ const BUILD_VERSION = '0.3.1'
               ctrl.moveRowFocus(event.key === 'ArrowDown' ? 1 : -1)
             }
           },
-          style: { top: panel.top, right: panel.right, maxHeight: panel.maxHeight },
+          'data-side': panel.side === 'left' ? 'left' : 'right',
+          style:
+            panel.side === 'left'
+              ? { top: panel.top, left: panel.left, maxHeight: panel.maxHeight }
+              : { top: panel.top, right: panel.right, maxHeight: panel.maxHeight },
           onPointerEnter: () => ctrl.enterPanel(),
           onPointerLeave: () => ctrl.leavePanel(),
         },
