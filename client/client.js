@@ -195,6 +195,27 @@ const BUILD_VERSION = '0.3.1'
         right: -12px;
         width: 12px;
       }
+      /* Keep the shell's own turn rail on the right: it is drawn in the left
+         gutter of the transcript frame, and the preview it opens must mirror
+         to the other side so it never leaves the window. */
+      [data-cp-rail-slot] {
+        align-self: flex-end !important;
+        left: auto !important;
+        right: 0 !important;
+      }
+      [data-cp-rail] {
+        left: auto !important;
+        right: 12px !important;
+      }
+      [data-cp-rail] [role='tooltip'] {
+        left: auto !important;
+        right: calc(100% + 10px) !important;
+      }
+      [data-cp-rail] button::before {
+        left: auto !important;
+        right: 0 !important;
+        transform-origin: 100% !important;
+      }
       .cp-panel[data-side='left'] {
         transform: translateX(-8px) scale(0.98);
         transform-origin: 0% 50%;
@@ -617,6 +638,11 @@ const BUILD_VERSION = '0.3.1'
       sync() {
         if (this.disposed) return
         this.attachRail()
+        // The shell can re-render the gutter around the rail; keep the marker
+        // that pins the rail to the right side of the frame.
+        if (this.railSlot && !this.railSlot.hasAttribute('data-cp-rail-slot')) {
+          this.railSlot.setAttribute('data-cp-rail-slot', '')
+        }
         const finder = this.finder.get()
         if (finder.open && finder.query) {
           // Streaming mutates the transcript many times a second; a full walk on
@@ -1462,6 +1488,11 @@ const BUILD_VERSION = '0.3.1'
         this.rail = rail
         if (!rail) return
         rail.setAttribute('data-cp-rail', '')
+        // The shell draws the turn rail in the left gutter of the transcript
+        // frame; mark the gutter so CSS can keep the native rail on the right,
+        // like the layout this panel was designed around.
+        this.railSlot = rail.parentElement || null
+        if (this.railSlot) this.railSlot.setAttribute('data-cp-rail-slot', '')
         // The host can swap the rail element while re-rendering; keep the
         // settled jump pin watching whichever element currently is the rail.
         if (this.railPinIndex !== null && this.railPinIndex !== undefined) {
@@ -1498,6 +1529,8 @@ const BUILD_VERSION = '0.3.1'
           rail.removeEventListener('wheel', wheel)
           rail.removeAttribute('data-cp-rail')
           rail.removeAttribute('data-cp-open')
+          if (this.railSlot) this.railSlot.removeAttribute('data-cp-rail-slot')
+          this.railSlot = null
         }
       }
 

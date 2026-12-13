@@ -46,7 +46,7 @@ DeepSeek Harness 对话界面的两个导航能力：**`⌘F` 全文查找**，�
 在插件市场（[dsh-market](https://github.com/dsh-market/dsh-market)）搜「对话导航」一键安装，或直接：
 
 ```bash
-dsh plugin --profile desktop add github:xdzhang-ai/dsh-chat-navigator#v0.3.2
+dsh plugin --profile desktop add github:xdzhang-ai/dsh-chat-navigator#v0.3.3
 ```
 
 安装后重启会话界面（或刷新页面）生效。卸载：
